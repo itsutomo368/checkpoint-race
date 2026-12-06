@@ -116,6 +116,8 @@ export function start(key, onChange, { interval = 6000, accept = () => true, kee
     st.err = ''; st.errCode = '';
     if (r.same) { onChange('same'); return; }
     if (!force && !accept()) return;
+    // 新しい版の GAS は prog を返す。無ければ Apps Script が古いまま
+    st.oldServer = !('prog' in r);
     st.rev = r.rev; st.role = r.role; st.teamKey = r.teamKey || st.teamKey;
     // keep() が true のとき（本部にまだ送っていない変更があるとき）は手元の設定を残す
     if (!keep()) { st.S = config(r); st.S.coef = num(st.S.coef, 1); }

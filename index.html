@@ -77,7 +77,7 @@ const $=s=>document.querySelector(s);
 let S,C,tab='race',host=false,draft={game:'',ranks:{}},reveal={mode:'team',n:0},armed='',writing=false,again=false,pend=false,busy=0,tmr=0,held=false;
 
 const st=start(getKey('cpr-host'),kind=>{S=st.S;host=st.role==='host';
- if(kind==='error'){showAlert(st.err);if(st.errCode==='key'){st.ready=false;st.role=''}}else if(kind==='state')showAlert('');
+ if(kind==='error'){showAlert(st.err);if(st.errCode==='key'){st.ready=false;st.role=''}}else if(kind==='state')showAlert(st.oldServer?'GAS（Apps Script）のコードが古い版のままです。Code.gs を貼り替えて setup を実行し、「デプロイを管理」から新バージョンで公開し直してください。このままでは予約したミッションがすぐに始まってしまいます。':'');
  if(kind!=='same')render()},{interval:5000,accept:()=>!pend&&!writing&&busy===0,keep:()=>pend});
 S=st.S;
 function showAlert(t){$('#alert').hidden=!t;$('#alertIn').textContent=t||''}
