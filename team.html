@@ -35,7 +35,7 @@
 <div class="alert" id="alert" hidden><div class="wrap" id="alertIn"></div></div>
 <main><div class="wrap" id="view"><p>読み込み中…</p></div></main>
 <script type="module">
-import { start, calc, places, getKey, esc, num, hm, left, km, dist } from './common.js';
+import { start, calc, places, getKey, MTYPES, DIRS, inWindow, windowText, describe, esc, num, hm, left, km, dist } from './common.js';
 const $=s=>document.querySelector(s);
 const qs=new URLSearchParams(location.search),tid=qs.get('t');
 const LS=k=>'cpr-'+tid+'-'+k;
@@ -53,7 +53,7 @@ function onPos(p,force){const c=p.coords;cur={lat:c.latitude,lng:c.longitude,ac:
   if(d>=Math.max(30,cur.ac)){if(d/sec<90){meters+=d;ls.set('dist',meters)}last=cur;ls.set('last',last)}}}
  q.push({lat:+cur.lat.toFixed(6),lng:+cur.lng.toFixed(6),ac:Math.round(cur.ac),t:cur.t});if(q.length>120)q=q.slice(-120);ls.set('q',q);
  // 範囲に入っていそうなら、すぐ送る
- const near=st.S.checkpoints.some(c=>c.on&&C&&!C.hasCp(c.id,tid)&&Number.isFinite(c.lat)&&dist(cur,c)<=num(c.r,200)+Math.min(cur.ac,50));
+ const near=st.S.checkpoints.some(c=>c.on&&inWindow(c)&&C&&!C.hasCp(c.id,tid)&&Number.isFinite(c.lat)&&dist(cur,c)<=num(c.r,200)+Math.min(cur.ac,50));
  if(force||near||Date.now()-lastSend>=20000)send(force);render()}
 function onErr(e){say(e.code===1?'位置情報の利用が許可されていません。ブラウザの設定で許可してください。':'位置を取得できませんでした。空が見える場所で、もう一度試してください。','ng')}
 
@@ -66,6 +66,13 @@ async function send(force){if(sending||!tid||!q.length)return;sending=true;lastS
  finally{sending=false}}
 setInterval(()=>{if(q.length&&Date.now()-lastSend>30000)send(false)},10000);
 
+// クイズ・隠しワードの回答（クイズは今いる場所も一緒に送る）
+let answering=false;const drafts={};
+async function answer(mid){if(answering)return;const text=(drafts[mid]||'').trim();if(!text)return say('答えを入れてください','ng');answering=true;say('答え合わせ中…');
+ const go=async at=>{try{const r=await st.call('answer',{team:tid,mid,text,at});if(r.error)throw new Error(r.message||r.error);const a=r.answer||{};if(a.ok)drafts[mid]='';say(a.msg||'',a.ok?'ok':'ng')}catch(e){say('送信できませんでした。電波のいい場所でもう一度押してください。','ng')}finally{answering=false}};
+ if(cur&&Date.now()-cur.t<60000)return go({lat:cur.lat,lng:cur.lng,ac:cur.ac});
+ navigator.geolocation.getCurrentPosition(p=>{onPos(p,false);go({lat:cur.lat,lng:cur.lng,ac:cur.ac})},()=>go(null),{enableHighAccuracy:true,maximumAge:0,timeout:15000})}
+document.addEventListener('input',e=>{if(e.target.dataset.ans)drafts[e.target.dataset.ans]=e.target.value});
 async function keepAwake(){try{if(auto&&'wakeLock' in navigator&&document.visibilityState==='visible')lock=await navigator.wakeLock.request('screen')}catch(e){}}
 document.addEventListener('visibilitychange',keepAwake);
 const act={
@@ -73,23 +80,47 @@ const act={
  auto(){auto=!auto;if(auto){watch=navigator.geolocation.watchPosition(p=>onPos(p,false),onErr,{enableHighAccuracy:true,maximumAge:10000,timeout:30000});keepAwake();say('自動判定を始めました。この画面を開いたままにしてください。','')}
   else{navigator.geolocation.clearWatch(watch);watch=null;try{lock&&lock.release()}catch(e){}lock=null;say('自動判定を止めました。','')}}
 };
-document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(b&&act[b.dataset.act])act[b.dataset.act]()});
+document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(b&&act[b.dataset.act])act[b.dataset.act]();const a=e.target.closest('[data-send]');if(a)answer(a.dataset.send)});
 
+// ミッションのカード：種類ごとに進み具合や回答欄を出す
+function mCard(m){const S=st.S,g=m.cfg||{},on=C.hasClear(m.id,tid),pr=((st.prog[m.id]||{})[tid])||{},wait=Date.now()<m.start;
+ const cpOf=id=>S.checkpoints.find(c=>c.id===id),link=c=>c?`<a href="https://www.google.com/maps/search/?api=1&query=${num(c.lat)},${num(c.lng)}" target="_blank" rel="noopener">${esc(c.name)}</a>`:'?';
+ const bar=(v,max,txt)=>`<div class="meter"><i style="width:${Math.min(100,Math.max(0,v/max*100))}%"></i></div><div class="hint">${txt}</div>`;
+ let body='';
+ if(on)body='<p><b>クリア済み！</b></p>';
+ else if(wait)body=`<p class="hint">${hm(m.start)}から始まります</p>`;
+ else switch(m.type){
+  case 'reach':{const n=num(g.n),cnt=S.teams.filter(t=>C.hasClear(m.id,t.id)).length;body=`<p>行き先：${(g.cps||[]).map(id=>link(cpOf(id))).join('、')}${n>0?`<br>先着${n}チーム（残り${Math.max(0,n-cnt)}枠）`:''}</p>`;break}
+  case 'all':{const v=pr.v||[];body=`<ol>${(g.cps||[]).map(id=>`<li>${link(cpOf(id))}${v.includes(id)?' ✓':''}</li>`).join('')}</ol>`;break}
+  case 'secret':body=`<p>ヒント：<b>${esc(g.hint)}</b></p>`;break;
+  case 'move':body=bar(num(pr.d),num(g.km)*1000,`${km(pr.d||0)} / ${num(g.km)}km（時速${num(g.min)}〜${num(g.max,999)}kmの移動だけ数えます）`);break;
+  case 'away':body=bar(num(pr.x),num(g.km)*1000,`${km(Math.max(0,pr.x||0))} / ${num(g.km)}km${g.dir?`（${DIRS[g.dir]}へ）`:''}`);break;
+  case 'still':case 'avoid':body=`<p><b>${pr.fail?'失敗…':'継続中'}</b>　自動判定をONのままにしてください</p>`;break;
+  case 'near':{const o=S.teams.filter(t=>t.id!==tid&&st.pos[t.id]).map(t=>({t,d:cur?dist(cur,st.pos[t.id]):null})).filter(x=>x.d!=null).sort((a,b)=>a.d-b.d)[0];body=o?`<p>一番近いのは${esc(o.t.name)}：約${o.d<1000?Math.round(o.d)+'m':km(o.d)}</p>`:'';break}
+  case 'bonus':body=`<p><b>今チェックポイントに行くと点数${num(g.mult,2)}倍！</b></p>`;break;
+  case 'quiz':{const c=cpOf(g.cp),here=c&&cur&&dist(cur,c)<=num(c.r,150)+Math.min(cur.ac,50);body=here?`<p>問題：<b>${esc(g.q)}</b></p>${ansBox(m)}`:`<p>${link(c)} に着くと問題が出ます</p>`;break}
+  case 'word':{const got=st.log.filter(e=>e.kind==='ヒント'&&e.ref===m.id&&e.team===tid).map(e=>e.label);body=`<p>集めた文字：<b>${got.length?esc(got.join(' ')):'まだなし'}</b>（${got.length}/${(g.cps||[]).length}）<br>地点：${(g.cps||[]).map(id=>link(cpOf(id))).join('、')}</p>${ansBox(m)}`;break}
+  default:body='<p class="hint">クリアしたら本部に写真などで報告してください</p>'}
+ return `<div class="mis"><div class="mhead"><h3>${esc(m.title)}</h3>${wait?`<span class="hint">${hm(m.start)}〜${hm(m.until)}</span>`:`<span class="cd" data-u="${num(m.until)}">${left(m.until)}</span>`}</div><p>${esc(m.desc||describe(m,S.checkpoints))}${m.type==='bonus'?'':`　<b>+${num(m.pts)}点</b>`}</p>${body}</div>`}
+const ansBox=m=>`<div class="inl"><input data-ans="${esc(m.id)}" value="${esc(drafts[m.id]||'')}" placeholder="答え" aria-label="答え"><button class="sig nb" data-send="${esc(m.id)}">答える</button></div>`;
+let held=false;document.addEventListener('focusout',()=>setTimeout(()=>{if(held)render()},0));
 function render(){C=calc(st);const S=st.S,t=C.team(tid);
+ // 答えを入力中は描き直さない（スマホのキーボードが閉じないように）
+ const f=document.activeElement;if(f&&f.dataset&&f.dataset.ans){held=true;return}held=false;
  if(!st.key){$('#tname').textContent='チームページ';$('#view').innerHTML='<p>本部から配られたQRコードで開いてください。</p>';return}
  if(!tid||!t){$('#tname').textContent='チームを選んでください';$('#big').innerHTML='';
   $('#view').innerHTML=st.ready?(S.teams.length?`<div class="pick">${S.teams.map(t=>`<a href="?t=${encodeURIComponent(t.id)}&k=${encodeURIComponent(st.key)}" style="background:${esc(t.color)}">${esc(t.name)}</a>`).join('')}</div>`:'<p>まだチームが作られていません。</p>'):'<p>読み込み中…</p>';return}
  document.title=t.name;$('#hero').style.setProperty('--tc',t.color);$('#tname').textContent=t.name;
  const r=C.rankTeams(),pl=places(r,'p'),i=r.findIndex(x=>x.t.id===tid);
  $('#big').innerHTML=`<b>${C.teamPts(tid)}点</b><span>${pl[i]}位 / ${r.length}チーム</span><span>${esc(S.players.filter(p=>p.team===tid).map(p=>p.name).join('・'))}</span>`;
- const ms=S.missions.filter(m=>!m.closed);
- const cps=S.checkpoints.filter(c=>c.on||C.hasCp(c.id,tid)).map(c=>({c,done:C.hasCp(c.id,tid),d:cur&&Number.isFinite(c.lat)?dist(cur,c):null})).sort((a,b)=>(a.done-b.done)||((a.d??1e9)-(b.d??1e9)));
+ const now=Date.now(),ms=S.missions.filter(m=>!m.hidden&&!m.closed&&now<=m.until).sort((a,b)=>a.start-b.start),next=S.missions.filter(m=>m.hidden&&!m.closed).sort((a,b)=>a.start-b.start)[0];
+ const cps=S.checkpoints.filter(c=>c.on||C.hasCp(c.id,tid)).filter(c=>C.hasCp(c.id,tid)||inWindow(c)||(c.from&&inWindow({from:'00:00',to:c.from}))).map(c=>({c,done:C.hasCp(c.id,tid),d:cur&&Number.isFinite(c.lat)?dist(cur,c):null})).sort((a,b)=>(a.done-b.done)||((a.d??1e9)-(b.d??1e9)));
  $('#view').innerHTML=`<div class="gps"><button class="ci" data-act="checkin">ここでチェックイン</button>
  <div class="panel sw"><div><b>自動判定</b><div class="hint">画面を開いている間、近くを通ると自動でチェックインします</div></div><button class="${auto?'sig':'sub'}" data-act="auto">${auto?'ON':'OFF'}</button></div>
  ${msg.t?`<div class="msg ${msg.k}">${esc(msg.t)}</div>`:''}
  <div class="stat"><span>移動距離 <b>${km(meters)}</b></span><span>GPS誤差 <b>${cur?'±'+Math.round(cur.ac)+'m':'−'}</b></span><span>最終取得 <b>${cur?hm(cur.t):'−'}</b></span>${q.length?`<span>送信待ち <b>${q.length}件</b></span>`:''}</div></div>
- ${ms.map(m=>{const on=C.hasClear(m.id,tid),k=num(m.km),b=(st.bases[m.id]||{})[tid],d=b!=null?Math.max(0,meters-num(b)):0;return `<div class="mis"><div class="mhead"><h3>${esc(m.title)}</h3><span class="cd" data-u="${num(m.until)}">${left(m.until)}</span></div><p>${esc(m.desc)}　<b>+${num(m.pts)}点</b>${on?'　<b>クリア済み</b>':''}</p>${k&&!on?(b==null?'<div class="hint">位置を送ると距離の計測が始まります</div>':`<div class="meter"><i style="width:${Math.min(100,d/(k*10))}%"></i></div><div class="hint">${km(d)} / ${k}km</div>`):''}</div>`}).join('')}
- <div class="panel"><h3>チェックポイント</h3><ul class="cps">${cps.map(x=>`<li class="${x.done?'done':''}"><span><b>${esc(x.c.name)}</b>　${num(x.c.pts)}点<br><span class="hint">${esc(x.c.area)}・<a href="https://www.google.com/maps/search/?api=1&query=${num(x.c.lat)},${num(x.c.lng)}" target="_blank" rel="noopener">地図で見る</a></span></span><span class="dd">${x.done?'通過済み':x.d!=null?(x.d<1000?Math.round(x.d)+'m':km(x.d)):''}</span></li>`).join('')||'<li>チェックポイントはまだありません。</li>'}</ul></div>`}
+ ${ms.map(mCard).join('')}${next?`<div class="mis" style="border-style:dashed"><div class="mhead"><h3>次の指令</h3><span class="cd">${hm(next.start)}</span></div><p class="hint">内容は${hm(next.start)}に届きます。あと <b data-u="${num(next.start)}">${left(next.start)}</b></p></div>`:''}
+ <div class="panel"><h3>チェックポイント</h3><ul class="cps">${cps.map(x=>`<li class="${x.done?'done':''}"><span><b>${esc(x.c.name)}</b>　${num(x.c.pts)}点<br><span class="hint">${esc(x.c.area)}・<a href="https://www.google.com/maps/search/?api=1&query=${num(x.c.lat)},${num(x.c.lng)}" target="_blank" rel="noopener">地図で見る</a></span></span><span class="dd">${x.done?'通過済み':!inWindow(x.c)?esc(windowText(x.c)):x.d!=null?(x.d<1000?Math.round(x.d)+'m':km(x.d)):''}</span></li>`).join('')||'<li>チェックポイントはまだありません。</li>'}</ul></div>`}
 setInterval(()=>{for(const el of document.querySelectorAll('[data-u]'))el.textContent=left(+el.dataset.u)},1000);
 render();
 </script>

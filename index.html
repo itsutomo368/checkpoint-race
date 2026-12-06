@@ -23,9 +23,55 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
 <script type="module">
-import { start, calc, places, config, getKey, setKey, COLORS, NAMES, SCHED, esc, uid, num, hm, left, km } from './common.js';
+import { start, calc, places, config, getKey, setKey, COLORS, NAMES, SCHED, MTYPES, TEMPLATES, DIRS, inWindow, windowText, todayAt, describe, esc, uid, num, hm, left, km } from './common.js';
 
-const PRESETS=[['バスで5km以上移動せよ','移動距離が自動でカウントされます',20,40,5],['チーム全員で名物を食べろ','全員が写った写真を本部に送ったらクリア',15,45,0],['30分以内に新しいチェックポイントへ','まだ行っていない地点ならどこでもOK',25,30,0],['地元の人におすすめを聞け','教えてもらった場所を本部に報告',10,30,0]];
+// ミッション発令フォームの中身（画面を描き直しても消えないように保持）
+const blank=()=>({type:'reach',title:'',desc:'',pts:20,from:'',to:'',min:30,cps:[],n:0,order:false,hint:'',sc:'',sr:100,km:1,vmin:0,vmax:7,dir:'',m:100,mult:2,cp:'',q:'',a:'',letters:'',hide:false});
+let form=blank();
+const mst=m=>m.closed?'closed':Date.now()<m.start?'wait':Date.now()>m.until?'over':'live';
+const parseLL=s=>{const m=String(s||'').match(/(-?\d+(?:\.\d+)?)\s*[,、 ]\s*(-?\d+(?:\.\d+)?)/);return m?[+m[1],+m[2]]:null};
+// テンプレート → 発令フォームの中身（地点は名前で探す）
+function tplForm(t){const g=t.cfg||{},miss=[],f={...blank(),type:t.type,title:t.title,desc:t.desc,pts:t.pts,min:t.min||30,from:t.from||'',to:t.to||''};
+ const byName=n=>S.checkpoints.find(c=>c.name.includes(n));
+ if(g.cps){const found=g.cps.map(byName);f.cps=[...new Set(found.filter(Boolean).map(c=>c.id))];
+  if(t.type==='reach'){if(!f.cps.length)miss.push(g.cps.join('・'))}else g.cps.forEach((n,i)=>{if(!found[i])miss.push(n)})}
+ if('n' in g)f.n=g.n;if(g.order)f.order=true;
+ if(t.type==='move'){f.km=g.km;f.vmin=g.min;f.vmax=g.max}
+ if(t.type==='still')f.vmax=g.max;
+ if(t.type==='away'){f.km=g.km;f.dir=g.dir}
+ if(g.m)f.m=g.m;if(g.mult)f.mult=g.mult;
+ if(t.type==='secret'){f.hint=g.hint;f.sr=g.r||100;const c=byName(g.at);if(c)f.sc=c.lat+', '+c.lng;else miss.push(g.at)}
+ if(t.type==='quiz'){const c=byName(g.cp);f.cp=c?c.id:'';if(!c)miss.push(g.cp);f.q=g.q||'';f.a=g.a||''}
+ if(t.type==='word'){f.letters=g.letters||'';f.a=g.a||''}
+ return {form:f,miss}}
+// 発令フォームの中身 → ミッション（足りないものがあればエラー）
+function buildMission(f,start,until){const type=f.type,cfg={},bad=msg=>{throw new Error(msg)};
+ if(!String(f.title).trim())bad('ミッション名を入れてください');
+ if(!(until>start))bad('終了時刻が開始時刻より前になっています');
+ if(type==='reach'){if(!f.cps.length)bad('対象の地点を選んでください');cfg.cps=f.cps.slice();cfg.n=num(f.n)}
+ else if(type==='all'){if(f.cps.length<2)bad('地点を2つ以上選んでください');cfg.cps=f.cps.slice();cfg.order=!!f.order}
+ else if(type==='secret'){const p=parseLL(f.sc);if(!p)bad('秘密の地点の座標を入れてください');cfg.hint=f.hint;cfg.secret={lat:p[0],lng:p[1],r:num(f.sr,100)}}
+ else if(type==='move'){cfg.km=num(f.km,1);cfg.min=num(f.vmin);cfg.max=num(f.vmax,999);if(!(cfg.km>0))bad('距離を入れてください')}
+ else if(type==='still')cfg.max=num(f.vmax,7);
+ else if(type==='away'){cfg.km=num(f.km,1);cfg.dir=f.dir||''}
+ else if(type==='near'||type==='avoid')cfg.m=num(f.m,type==='near'?100:200);
+ else if(type==='bonus')cfg.mult=num(f.mult,2);
+ else if(type==='quiz'){if(!f.cp)bad('問題が出る地点を選んでください');if(!String(f.q).trim()||!String(f.a).trim())bad('問題と答えが必要です');cfg.cp=f.cp;cfg.q=String(f.q).trim();cfg.secret={a:String(f.a).trim()}}
+ else if(type==='word'){const L=String(f.letters).split(/[,、\s]+/).filter(Boolean);if(!f.cps.length)bad('文字を渡す地点を選んでください');if(L.length!==f.cps.length)bad(`文字を地点の数（${f.cps.length}個）だけ入れてください`);if(!String(f.a).trim())bad('答えが必要です');cfg.cps=f.cps.slice();cfg.secret={letters:L,a:String(f.a).trim()}}
+ else if(type==='manual'&&!host)bad('本部が判定する種類です');
+ return {id:'M'+uid(),title:String(f.title).trim(),desc:String(f.desc).trim(),pts:type==='bonus'?0:num(f.pts),start,until,type,cfg,closed:false}}
+// ---------- 自動発令プラン（本部がいなくても、時刻になると自動で発令される） ----------
+const AUTO_TPL=TEMPLATES.map((t,i)=>i).filter(i=>MTYPES[TEMPLATES[i].type].auto&&!['quiz','word'].includes(TEMPLATES[i].type));
+let plan={from:'14:30',to:'16:00',every:15,announce:false,use:AUTO_TPL.slice(),items:[]};
+function planItem(i,start,until){const m=buildMission(tplForm(TEMPLATES[i]).form,start,until);m.cfg.announce=!!plan.announce;m.cfg.plan=1;return {i,m}}
+function planPanel(){const p=plan,groups=[...new Set(TEMPLATES.map(t=>t.g))],booked=S.missions.filter(m=>m.cfg&&m.cfg.plan&&m.start>Date.now()).length;
+ return `<h3>自動発令プラン</h3><p class="hint" style="margin-top:0">レース前に作って登録しておくと、本部がいなくても時刻になったミッションが自動でチームに届きます。判定も自動です。</p>
+ <div class="inl"><div><label for="p-from">開始</label><input id="p-from" type="time" data-p="from" value="${esc(p.from)}"></div><div><label for="p-to">終了</label><input id="p-to" type="time" data-p="to" value="${esc(p.to)}"></div><div><label for="p-every">何分おき</label><input id="p-every" type="number" data-p="every" value="${esc(p.every)}"></div></div>
+ <label class="inl" style="align-items:center;gap:8px;font-weight:400"><input type="checkbox" data-p="announce" style="width:auto;min-height:0"${p.announce?' checked':''}> 開始前から内容を予告する（オフなら時刻まで秘密）</label>
+ <details><summary>使うミッション（${p.use.length}個）</summary>${groups.map(g=>`<p class="hint" style="margin-top:10px">${esc(g)}</p><div class="chips">${TEMPLATES.map((t,i)=>{if(t.g!==g)return '';const auto=MTYPES[t.type].auto,on=p.use.includes(i);return auto?`<button class="chip${on?' on':''}" style="--c:var(--sig)" data-act="puse" data-i="${i}" aria-pressed="${on}">${esc(t.title)}${t.from?`（${esc(t.from)}固定）`:''}</button>`:`<span class="chip" style="--c:var(--line);opacity:.5">${esc(t.title)}（本部が必要）</span>`}).join('')}</div>`).join('')}<p class="hint">クイズと隠しワードは、問題・答え・文字を入れる必要があるので最初は外してあります。使うときは下の「ミッションを発令」で開始時刻を指定して1つずつ予約してください。</p></details>
+ <div class="inl" style="margin-top:12px"><button class="sig nb" data-act="pmake">${p.items.length?'作り直す':'プランを作る'}</button>${booked?`<button class="warn nb" data-act="pclear">${armed==='pclear'?'もう一度押すと予約を全部取り消します':`予約中の${booked}件を取り消す`}</button>`:''}</div>
+ ${p.items.length?`<ul class="log" style="margin-top:12px">${p.items.map((x,k)=>`<li><time>${hm(x.m.start)}</time><span>${esc(x.m.title)}<br><span class="hint">${hm(x.m.start)}〜${hm(x.m.until)}・${esc(MTYPES[x.m.type].label)}${x.m.type==='bonus'?'':`・${num(x.m.pts)}点`}</span></span><button class="sub sm" data-act="pswap" data-i="${k}">入れ替え</button><button class="sub sm" data-act="pdel" data-i="${k}">×</button></li>`).join('')}</ul>
+ <div class="inl" style="margin-top:12px"><button class="sig nb" data-act="psave">このプランで予約する（${p.items.length}件）</button></div><p class="hint">予約は本部ページを閉じても残ります。予約済みのプランは、新しく予約すると入れ替わります。</p>`:''}`}
 const TABS=[['teams','チーム決め'],['race','レース'],['missions','ミッション'],['games','対戦ゲーム'],['results','結果発表'],['board','掲示板']];
 const $=s=>document.querySelector(s);
 let S,C,tab='race',host=false,draft={game:'',ranks:{}},reveal={mode:'team',n:0},armed='',writing=false,again=false,pend=false,busy=0,tmr=0,held=false;
@@ -50,7 +96,7 @@ function renderTop(){
  $('#who').innerHTML=st.role?`<span>${host?'本部モード':'閲覧モード'}</span>${busy||writing||pend?'<span class="busy">保存中…</span>':''}<button data-act="logout">${host?'ログアウト':'本部ログイン'}</button>`:'';
  const r=C.rankTeams(),max=Math.max(1,...r.map(x=>x.p)),pl=places(r,'p');
  $('#tower').innerHTML=r.length?r.map((x,i)=>`<div class="row"><span class="pos">${pl[i]}</span><span class="tn">${esc(x.t.name)}<small>${x.m}人</small></span><div class="trk"><div class="bar" style="width:${Math.max(2,x.p/max*100)}%;background-color:${esc(x.t.color)}"></div></div><span class="sc">${x.p}</span></div>`).join(''):`<p class="empty">${st.ready?'まだチームがありません。':st.role===''&&!st.key?'合言葉を入れてください。':'読み込み中…'}</p>`;
- const a=S.missions.filter(m=>!m.closed);$('#orders').hidden=!a.length;$('#ordersIn').innerHTML=a.map(m=>`<span>発令中：${esc(m.title)}（+${num(m.pts)}）残り <b data-u="${num(m.until)}">${left(m.until)}</b></span>`).join('');
+ const a=S.missions.filter(m=>!m.hidden&&['live','wait'].includes(mst(m))&&!(mst(m)==='wait'&&m.cfg&&m.cfg.announce===false));$('#orders').hidden=!a.length;$('#ordersIn').innerHTML=a.map(m=>mst(m)==='wait'?`<span>予告：${esc(m.title)}（${hm(m.start)}から）</span>`:`<span>発令中：${esc(m.title)}${m.type==='bonus'?'':`（+${num(m.pts)}）`} 残り <b data-u="${num(m.until)}">${left(m.until)}</b></span>`).join('');
  const tabs=host?TABS:st.role?TABS.filter(t=>t[0]==='board'):[];$('#tabs').innerHTML=tabs.map(t=>`<a href="#${t[0]}" class="${t[0]===tab?'on':''}">${t[1]}</a>`).join('');
 }
 const base=location.href.replace(/[?#].*$/,'').replace(/[^/]*$/,'');
@@ -68,24 +114,64 @@ V.teams=()=>`<h2>チーム決め</h2><p class="lede">参加者を1行に1人ず�
 <div class="panel"><h3>掲示板のリンク</h3><p class="hint">教室のモニターや参加者のスマホ用。本部の操作はできません。</p><div class="qr" style="display:inline-block;margin:8px 0">${qr(boardLink())}</div><div><button class="sub sm" data-act="copy" data-url="${esc(boardLink())}">リンクをコピー</button></div></div></div></div>`;
 
 V.race=()=>{const tm=S.teams,now=Date.now();return `<h2>レース</h2><p class="lede">チームページが位置情報を送ると、範囲内に入った地点は自動でチェックインされます。電波やGPSの不調で入らなかったときは、チームの色ボタンを押して手動で入れたり取り消したりできます。</p>
-<div class="grid2"><div><div class="panel scroll"><table><thead><tr><th>チェックポイント</th><th class="num">点</th><th>通過したチーム</th><th></th></tr></thead><tbody>${S.checkpoints.map(c=>`<tr${c.on?'':' style="opacity:.55"'}><td><b>${esc(c.name)}</b><br><span class="hint">${esc(c.area)}・半径${num(c.r)}m・<a href="https://www.google.com/maps?q=${num(c.lat)},${num(c.lng)}" target="_blank" rel="noopener">地図</a></span></td><td class="num">${num(c.pts)}</td><td><div class="chips">${tm.map(t=>{const on=C.hasCp(c.id,t.id);return `<button class="chip${on?' on':''}" style="--c:${esc(t.color)}" data-act="cp" data-c="${esc(c.id)}" data-t="${esc(t.id)}" aria-pressed="${on}">${esc(t.name)}</button>`}).join('')}</div></td><td><div class="inl" style="flex-wrap:nowrap;gap:4px"><button class="sub sm nb" data-act="cpon" data-id="${esc(c.id)}">${c.on?'出現中':'休止中'}</button><button class="sub sm nb" data-act="delc" data-id="${esc(c.id)}" aria-label="地点を削除">×</button></div></td></tr>`).join('')}</tbody></table>
-<div class="inl" style="margin-top:12px"><div><label for="cn">地点名</label><input id="cn" placeholder="例：沼津港"></div><div><label for="ca">エリア</label><input id="ca" placeholder="例：沼津市"></div></div>
-<div class="inl"><div style="flex:2 1 14em"><label for="cl">座標（Googleマップで右クリック→数字をクリックでコピー）</label><input id="cl" placeholder="35.0857, 138.8592"></div><div style="flex:0 1 6em"><label for="cr">半径m</label><input id="cr" type="number" value="200"></div><div style="flex:0 1 6em"><label for="cpts">点</label><input id="cpts" type="number" value="20"></div><button class="nb" data-act="addc">地点を追加</button></div>
-<p class="hint">「休止中」の地点はチェックインできません。時間で出現する地点はこれで切り替えます。地点はスプレッドシートの「レース_チェックポイント」シートで直接直してもOKです。最初から入っている地点の座標はおおよそなので、本番前に確認してください。</p></div></div>
+<div class="grid2"><div><div class="panel scroll"><div class="inl" style="margin-bottom:12px"><button class="sub sm nb" data-act="importCps" data-r="">「チェックポイント候補」シートから取り込む</button><button class="sub sm nb" data-act="importCps" data-r="1">${armed==='import'?'もう一度押すと今の地点を全部入れ替えます':'候補シートの地点だけにする'}</button></div>
+<table><thead><tr><th>チェックポイント</th><th class="num">点</th><th>通過したチーム</th><th></th></tr></thead><tbody>${S.checkpoints.map(c=>{const w=windowText(c),open=c.on&&inWindow(c,now);return `<tr${open?'':' style="opacity:.55"'}><td><b>${esc(c.name)}</b><br><span class="hint">${esc(c.area)}・半径${num(c.r)}m${w?`・<b>${esc(w)}</b>`:''}・<a href="https://www.google.com/maps?q=${num(c.lat)},${num(c.lng)}" target="_blank" rel="noopener">地図</a></span></td><td class="num">${num(c.pts)}</td><td><div class="chips">${tm.map(t=>{const on=C.hasCp(c.id,t.id);return `<button class="chip${on?' on':''}" style="--c:${esc(t.color)}" data-act="cp" data-c="${esc(c.id)}" data-t="${esc(t.id)}" aria-pressed="${on}">${esc(t.name)}</button>`}).join('')}</div></td><td><div class="inl" style="flex-wrap:nowrap;gap:4px"><button class="sub sm nb" data-act="cpon" data-id="${esc(c.id)}">${c.on?'出現中':'休止中'}</button><button class="sub sm nb" data-act="delc" data-id="${esc(c.id)}" aria-label="地点を削除">×</button></div></td></tr>`}).join('')}</tbody></table>
+<div class="inl" style="margin-top:12px"><div><label for="cn">地点名</label><input id="cn" placeholder="例：下土狩駅"></div><div><label for="ca">エリア</label><input id="ca" placeholder="例：長泉町"></div></div>
+<div class="inl"><div style="flex:2 1 14em"><label for="cl">座標（Googleマップで右クリック→数字をクリックでコピー）</label><input id="cl" placeholder="35.1295, 138.8953"></div><div style="flex:0 1 6em"><label for="cr">半径m</label><input id="cr" type="number" value="150"></div><div style="flex:0 1 6em"><label for="cpts">点</label><input id="cpts" type="number" value="10"></div></div>
+<div class="inl"><div><label for="cfr">有効時間 開始（空なら終日）</label><input id="cfr" type="time"></div><div><label for="cto">終了</label><input id="cto" type="time"></div><button class="nb" data-act="addc">地点を追加</button></div>
+<p class="hint">有効時間の外と「休止中」の地点はチェックインできません（薄く表示）。地点はスプレッドシートの「レース_チェックポイント」シートで直接直してもOKです。取り込みは同じ名前の地点を上書きし、座標のない行は飛ばします。</p></div></div>
 <div style="display:grid;gap:18px"><div class="panel scroll"><h3>チームの現在地</h3><table><thead><tr><th>チーム</th><th>最終更新</th><th class="num">移動距離</th><th></th></tr></thead><tbody>${tm.map(t=>{const p=st.pos[t.id];return `<tr><td><span class="dot" style="--c:${esc(t.color)}"></span>${esc(t.name)}</td><td>${p?`<span class="${now-num(p.t)>300000?'stale':''}">${hm(p.t)}</span>`:'<span class="hint">未接続</span>'}</td><td class="num">${p?km(p.dist):'−'}</td><td>${p?`<a href="https://www.google.com/maps?q=${num(p.lat)},${num(p.lng)}" target="_blank" rel="noopener">地図</a>`:''}</td></tr>`}).join('')}</tbody></table><p class="hint">5分以上更新がないと赤くなります（画面が消えている可能性）。</p></div>
 <div class="panel"><h3>手動で加点・減点</h3><div class="inl"><div><label for="at">チーム</label><select id="at">${tm.map(t=>`<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select></div><div style="flex:0 1 6em"><label for="ap">点</label><input id="ap" type="number" value="10"></div></div><label for="ar">理由</label><input id="ar" placeholder="例：写真ボーナス"><div style="margin-top:10px"><button data-act="adj">記録する</button></div></div>
 <div class="panel"><h3>得点の記録</h3>${logList()}</div></div></div>`};
-function logList(){const items=st.log.filter(e=>e.team).slice().sort((a,b)=>b.t-a.t);
+function logList(){const items=st.log.filter(e=>e.team&&e.kind!=='ヒント').slice().sort((a,b)=>b.t-a.t);
  if(!items.length)return '<p class="hint">まだ記録はありません。</p>';
  return `<ul class="log">${items.map(e=>{const w=C.team(e.team);return `<li><time>${hm(e.t)}</time><span><span class="dot" style="--c:${esc(w?w.color:'#888')}"></span>${esc(w?w.name:'?')}・${esc(e.label)}${e.by==='GPS'?'（GPS）':''}</span><span class="pp${num(e.pts)<0?' neg':''}">${num(e.pts)>0?'+':''}${num(e.pts)}</span><button class="sub sm" data-act="undo" data-id="${esc(e.id)}">取消</button></li>`}).join('')}</ul>`}
 
-V.missions=()=>`<h2>ミッション</h2><p class="lede">発令すると全チームのスマホに残り時間つきで表示されます。距離（km）を入れたミッションは、チームの移動距離から自動でクリア判定します。それ以外は、クリアしたチームのボタンを本部が押します。</p>
-<div class="grid2"><div>${S.missions.slice().reverse().map(m=>`<div class="mis${m.closed?' closed':''}"><div class="mhead"><h3>${esc(m.title)}</h3>${m.closed?'<span class="hint">終了</span>':`<span class="cd" data-u="${num(m.until)}">${left(m.until)}</span>`}</div><p>${esc(m.desc)}　<b>クリアで +${num(m.pts)}点</b>${num(m.km)?`<br>自動判定：発令から${num(m.km)}km移動`:''}</p>
-${num(m.km)?S.teams.map(t=>{const p=st.pos[t.id],b=(st.bases[m.id]||{})[t.id],d=p&&b!=null?Math.max(0,num(p.dist)-num(b)):0;return `<div class="hint"><span class="dot" style="--c:${esc(t.color)}"></span>${esc(t.name)} ${b==null?'計測待ち':km(d)+' / '+num(m.km)+'km'}</div>`}).join(''):''}
-<div class="chips" style="margin-top:8px">${S.teams.map(t=>{const on=C.hasClear(m.id,t.id);return `<button class="chip${on?' on':''}" style="--c:${esc(t.color)}" data-act="mclear" data-m="${esc(m.id)}" data-t="${esc(t.id)}" aria-pressed="${on}">${esc(t.name)}${on?' クリア':''}</button>`}).join('')}</div><div class="inl" style="margin-top:10px">${m.closed?`<button class="sub sm nb" data-act="mopen" data-id="${esc(m.id)}">再開</button>`:`<button class="sub sm nb" data-act="mext" data-id="${esc(m.id)}">+10分</button><button class="sub sm nb" data-act="mclose" data-id="${esc(m.id)}">終了にする</button>`}</div></div>`).join('')||'<p class="hint">まだミッションはありません。右のフォームから発令してください。</p>'}</div>
-<div class="panel"><h3>新しいミッションを発令</h3><div class="presets">${PRESETS.map((p,i)=>`<button class="sub sm" data-act="preset" data-i="${i}">${esc(p[0])}</button>`).join('')}</div>
-<label for="mt">ミッション名</label><input id="mt"><label for="md">クリア条件</label><input id="md"><div class="inl"><div><label for="mp">得点</label><input id="mp" type="number" value="20"></div><div><label for="mm">制限時間（分）</label><input id="mm" type="number" value="30"></div><div><label for="mk">距離で自動判定（km）</label><input id="mk" type="number" step="0.5" placeholder="空なら手動"></div></div><div style="margin-top:12px"><button class="sig" data-act="issue">発令する</button></div>
-<p class="hint">移動距離は歩きも乗り物も区別せずに数えます。「バスで」のような条件は写真などで本部が確認してください。</p></div></div>`;
+// ---------- ミッション ----------
+const cpName=id=>(S.checkpoints.find(c=>c.id===id)||{name:'?'}).name;
+function progText(m,tid){const g=m.cfg||{},pr=((st.prog[m.id]||{})[tid])||{};
+ switch(m.type){
+  case 'move':return `${km(pr.d||0)} / ${num(g.km)}km`;
+  case 'all':case 'word':return `${(pr.v||[]).length} / ${(g.cps||[]).length}地点`+(pr.w?`・不正解${pr.w}回`:'');
+  case 'away':return `${km(Math.max(0,pr.x||0))} / ${num(g.km)}km`;
+  case 'still':case 'avoid':return pr.fail?'失敗':pr.done?'判定済み':pr.f?'継続中':'計測待ち';
+  case 'quiz':return pr.w?`不正解${pr.w}回`:'';
+  default:return ''}}
+function mCard(m){const s=mst(m),g=m.cfg||{},sec=g.secret||{},auto=MTYPES[m.type]&&MTYPES[m.type].auto;
+ const cnt=S.teams.filter(t=>C.hasClear(m.id,t.id)).length;
+ const secret=m.type==='quiz'?`問題：${esc(g.q)}／答え：${esc(sec.a)}`:m.type==='word'?`文字：${esc((sec.letters||[]).join('・'))}／答え：${esc(sec.a)}`:m.type==='secret'?`秘密の地点：${num(sec.lat)}, ${num(sec.lng)}（半径${num(sec.r,100)}m）`:'';
+ return `<div class="mis${s==='closed'||s==='over'?' closed':''}"><div class="mhead"><h3>${esc(m.title)}</h3>${s==='live'?`<span class="cd" data-u="${num(m.until)}">${left(m.until)}</span>`:s==='wait'?`<span class="hint">${hm(m.start)}から${g.announce===false?'（秘密の予約）':'（予告中）'}</span>`:`<span class="hint">${s==='closed'?'終了':'時間切れ'}</span>`}</div>
+ <p><b>${esc((MTYPES[m.type]||{label:m.type}).label)}</b>${auto?'（自動判定）':''}：${esc(describe(m,S.checkpoints))}${m.desc?`<br>${esc(m.desc)}`:''}<br><span class="hint">${hm(m.start)}〜${hm(m.until)}</span>${m.type==='bonus'?'':`　<b>クリアで +${num(m.pts)}点</b>`}${num(g.n)>0?`（残り${Math.max(0,num(g.n)-cnt)}枠）`:''}${secret?`<br><span class="hint">本部だけに表示：${secret}</span>`:''}</p>
+ ${m.type==='bonus'?'':`${['move','all','word','away','still','avoid','quiz'].includes(m.type)?S.teams.map(t=>`<div class="hint"><span class="dot" style="--c:${esc(t.color)}"></span>${esc(t.name)}　${C.hasClear(m.id,t.id)?'クリア':esc(progText(m,t.id))}</div>`).join(''):''}
+ <div class="chips" style="margin-top:8px">${S.teams.map(t=>{const on=C.hasClear(m.id,t.id);return `<button class="chip${on?' on':''}" style="--c:${esc(t.color)}" data-act="mclear" data-m="${esc(m.id)}" data-t="${esc(t.id)}" aria-pressed="${on}">${esc(t.name)}${on?' クリア':''}</button>`}).join('')}</div>`}
+ <div class="inl" style="margin-top:10px">${m.closed?`<button class="sub sm nb" data-act="mopen" data-id="${esc(m.id)}">再開</button>`:`<button class="sub sm nb" data-act="mext" data-id="${esc(m.id)}">+10分</button><button class="sub sm nb" data-act="mclose" data-id="${esc(m.id)}">終了にする</button>`}</div></div>`}
+function cpPick(ordered){return `<label>対象の地点${ordered?'（押した順番）':''}</label><div class="chips">${S.checkpoints.map(c=>{const i=form.cps.indexOf(c.id);return `<button class="chip${i>=0?' on':''}" style="--c:var(--sig)" data-act="fcp" data-id="${esc(c.id)}">${ordered&&i>=0?(i+1)+'. ':''}${esc(c.name)}</button>`}).join('')||'<span class="hint">先に地点を登録してください</span>'}</div>`}
+const fin=(f,label,type='text',extra='')=>`<div><label for="f-${f}">${label}</label><input id="f-${f}" data-f="${f}" type="${type}" value="${esc(form[f])}"${extra}></div>`;
+function typeFields(){const f=form,cpOpts=sel=>S.checkpoints.map(c=>`<option value="${esc(c.id)}"${c.id===sel?' selected':''}>${esc(c.name)}</option>`).join('');
+ switch(f.type){
+  case 'reach':return cpPick(false)+`<div class="inl">${fin('n','先着何チームまで（0なら全チーム）','number')}</div><p class="hint">複数選ぶと、どれか1つに着けばクリアです。</p>`;
+  case 'all':return cpPick(true)+`<label class="inl" style="align-items:center;gap:8px"><input type="checkbox" data-f="order" style="width:auto;min-height:0"${f.order?' checked':''}> 押した順番どおりに回る</label>`;
+  case 'secret':return `${fin('hint','ヒント（チームに表示）')}<div class="inl"><div style="flex:2 1 12em"><label for="f-sc">秘密の地点の座標（地図には出ません）</label><input id="f-sc" data-f="sc" value="${esc(f.sc)}" placeholder="35.1158, 138.9149"></div>${fin('sr','半径m','number')}</div><label for="f-pick">登録済みの地点から座標をコピー</label><select id="f-pick" data-pick="1"><option value="">選ぶ</option>${cpOpts('')}</select>`;
+  case 'move':return `<div class="inl">${fin('km','合計距離（km）','number',' step="0.5"')}${fin('vmin','最低時速（km）','number')}${fin('vmax','最高時速（km）','number')}</div><p class="hint">目安：徒歩 0〜7、バス 15〜60、電車 30〜160。</p>`;
+  case 'still':return `<div class="inl">${fin('vmax','これより速く動いたら失敗（時速km）','number')}</div><p class="hint">開始から終了まで位置を送り続けたチームだけが、締切後にクリアになります。</p>`;
+  case 'away':return `<div class="inl">${fin('km','距離（km）','number',' step="0.1"')}<div><label for="f-dir">方角</label><select id="f-dir" data-f="dir">${Object.entries(DIRS).map(([k,v])=>`<option value="${k}"${k===f.dir?' selected':''}>${v}</option>`).join('')}</select></div></div>`;
+  case 'near':return `<div class="inl">${fin('m','何m以内に近づいたらクリア','number')}</div>`;
+  case 'avoid':return `<div class="inl">${fin('m','何m以内に入ったら失敗','number')}</div><p class="hint">開始から終了まで位置を送り続けたチームだけが、締切後にクリアになります。</p>`;
+  case 'bonus':return `<div class="inl">${fin('mult','倍率','number',' step="0.5"')}</div><p class="hint">この時間に通過したチェックポイントの点数が倍になります（クリアの得点はありません）。</p>`;
+  case 'quiz':return `<label for="f-cp">問題が出る地点</label><select id="f-cp" data-f="cp"><option value="">選ぶ</option>${cpOpts(f.cp)}</select>${fin('q','問題（その地点に着いたチームにだけ表示）')}${fin('a','答え（本部だけ。いくつか認めるなら / で区切る）')}<p class="hint">ひらがな・カタカナ、全角・半角、空白の違いは同じとみなします。回答は${10}回まで。</p>`;
+  case 'word':return cpPick(true)+fin('letters','各地点で渡す文字（地点の順にカンマ区切り）')+fin('a','完成する言葉（答え）')+'<p class="hint">地点に着くと、そのチームに文字が表示されます。答えを入力して正解ならクリア。</p>';
+  default:return '<p class="hint">チームから写真などを受け取って、本部がクリアしたチームのボタンを押します。</p>'}}
+function mForm(){const f=form,groups=[...new Set(TEMPLATES.map(t=>t.g))];
+ return `<h3>ミッションを発令</h3><details${S.missions.length?'':' open'}><summary><b>テンプレートから選ぶ</b>（スプレッドシートの「ミッション」シート）</summary>${groups.map(g=>`<p class="hint" style="margin-top:10px">${esc(g)}</p><div class="presets">${TEMPLATES.map((t,i)=>t.g===g?`<button class="sub sm" data-act="tpl" data-i="${i}">${esc(t.title)}</button>`:'').join('')}</div>`).join('')}</details>
+ <label for="f-type">種類</label><select id="f-type" data-f="type">${Object.entries(MTYPES).map(([k,v])=>`<option value="${k}"${k===f.type?' selected':''}>${v.label}${v.auto?'':'（手動）'}</option>`).join('')}</select>
+ ${fin('title','ミッション名')}${fin('desc','説明（チームに表示）')}
+ ${typeFields()}
+ <div class="inl">${fin('pts','クリアの得点','number')}${fin('from','開始（空なら今すぐ）','time')}${fin('min','制限時間（分）','number')}${fin('to','または終了時刻','time')}</div>
+ <label class="inl" style="align-items:center;gap:8px;font-weight:400"><input type="checkbox" data-f="hide" style="width:auto;min-height:0"${f.hide?' checked':''}> 開始時刻まで内容をチームに隠す（開始を指定したときだけ）</label>
+ <div class="inl" style="margin-top:12px"><button class="sig nb" data-act="issue">発令する</button><button class="sub nb" data-act="freset">クリア</button></div>`}
+V.missions=()=>`<h2>ミッション</h2><p class="lede">本番で本部がいないときは、右の「自動発令プラン」をレース前に作って予約しておいてください。1つずつ出すときは「テンプレートから選ぶ」でスプレッドシートのミッションを選ぶと、内容が入ります。地点と時間を確かめて「発令する」を押すだけ。「本部が判定」以外は、チームのスマホの位置から自動でクリアになります。手動のボタンでいつでも上書きできます。</p>
+<div class="grid2"><div>${S.missions.slice().reverse().map(mCard).join('')||'<p class="hint">まだミッションはありません。右のフォームから発令してください。</p>'}</div>
+<div style="display:grid;gap:18px;align-content:start"><div class="panel">${planPanel()}</div><div class="panel">${mForm()}</div></div></div>`;
 
 V.games=()=>{const n=S.players.length,rounds=[];for(const e of st.log)if(e.kind==='ゲーム'){let r=rounds.find(x=>x.gid===e.ref);if(!r)rounds.push(r={gid:e.ref,label:e.label.replace(/ \d+位$/,''),t:e.t,n:0});r.n++}
  return `<h2>対戦ゲーム</h2><p class="lede">試合ごとに順位を入れて「ポイントを加算」。個人の合計は「チームのレース得点 × 倍率 ＋ 対戦ゲームのポイント」です。</p>
@@ -105,8 +191,8 @@ V.results=()=>{const tt=reveal.mode==='team',list=tt?C.rankTeams().map(x=>({n:x.
 <div class="panel" style="margin-top:28px"><h3>大会のリセット</h3><p class="hint" style="margin-bottom:10px">リハーサルの記録を消すときに使います。地点・ゲーム・ポイント設定は残ります。</p><div class="inl"><button class="warn nb" data-act="wipe">${armed==='wipe'?'もう一度押すと得点・ミッション・現在地を全部消します':'得点・ミッションを消す'}</button><button class="warn nb" data-act="wipeall">${armed==='wipeall'?'もう一度押すと参加者もチームも消します':'参加者・チームも消す'}</button></div></div>`};
 
 V.board=()=>{const now=new Date(),mins=now.getHours()*60+now.getMinutes();let cur=-1;SCHED.forEach((s,i)=>{const[h,m]=s[0].split(':');if(mins>=h*60+ +m)cur=i});
- const a=S.missions.filter(m=>!m.closed);return `<h2>掲示板</h2><p class="lede">教室のモニターや各自のスマホで開いておくと、ミッションと順位が自動で更新されます。</p>
-<div class="grid2"><div>${a.length?a.map(m=>`<div class="mis"><div class="mhead"><h3>${esc(m.title)}</h3><span class="cd" data-u="${num(m.until)}">${left(m.until)}</span></div><p>${esc(m.desc)}　<b>+${num(m.pts)}点</b></p><div class="chips">${S.teams.filter(t=>C.hasClear(m.id,t.id)).map(t=>`<span class="chip on" style="--c:${esc(t.color)}">${esc(t.name)} クリア</span>`).join('')}</div></div>`).join(''):'<div class="panel"><h3>発令中のミッションはありません</h3><p class="hint">次の指令を待て。</p></div>'}
+ const a=S.missions.filter(m=>!m.hidden&&['live','wait'].includes(mst(m))&&!(mst(m)==='wait'&&m.cfg&&m.cfg.announce===false)),nx=S.missions.filter(m=>(m.hidden||(m.cfg&&m.cfg.announce===false))&&mst(m)==='wait').sort((x,y)=>x.start-y.start)[0];return `<h2>掲示板</h2><p class="lede">教室のモニターや各自のスマホで開いておくと、ミッションと順位が自動で更新されます。</p>
+<div class="grid2"><div>${a.length?a.map(m=>`<div class="mis"><div class="mhead"><h3>${esc(m.title)}</h3>${mst(m)==='wait'?`<span class="hint">${hm(m.start)}から</span>`:`<span class="cd" data-u="${num(m.until)}">${left(m.until)}</span>`}</div><p>${esc(describe(m,S.checkpoints))}${m.desc?'<br>'+esc(m.desc):''}${m.type==='bonus'?'':`　<b>+${num(m.pts)}点</b>`}</p><div class="chips">${S.teams.filter(t=>C.hasClear(m.id,t.id)).map(t=>`<span class="chip on" style="--c:${esc(t.color)}">${esc(t.name)} クリア</span>`).join('')}</div></div>`).join(''):'<div class="panel"><h3>発令中のミッションはありません</h3><p class="hint">次の指令を待て。</p></div>'}${nx?`<div class="mis" style="border-style:dashed"><div class="mhead"><h3>次の指令</h3><span class="cd">${hm(nx.start)}</span></div><p class="hint">内容は${hm(nx.start)}に発表されます</p></div>`:''}
 <div class="panel scroll" style="margin-top:14px"><h3>個人ランキング</h3>${pTable()}</div></div>
 <div class="panel"><h3>今日のスケジュール</h3><ul class="sched">${SCHED.map((s,i)=>`<li class="${i===cur?'now':i<cur?'past':''}"><time>${s[0]}</time><span>${esc(s[1])}</span></li>`).join('')}</ul></div></div>`};
 
@@ -116,7 +202,7 @@ function drawMap(){const show=st.ready&&(tab==='race'||tab==='board')&&typeof L!
  if(!map){map=L.map('map');L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'&copy; OpenStreetMap contributors'}).addTo(map);layer=L.layerGroup().addTo(map);map.setView([35.12,138.9],10)}
  setTimeout(()=>map.invalidateSize(),0);layer.clearLayers();const pts=[];
  for(const c of S.checkpoints){if(!Number.isFinite(c.lat)||!Number.isFinite(c.lng))continue;pts.push([c.lat,c.lng]);
-  L.circle([c.lat,c.lng],{radius:num(c.r,200),color:c.on?'#ff5a1f':'#888',weight:2,fillOpacity:c.on?.25:.08}).bindTooltip(`${esc(c.name)}（${num(c.pts)}点）`).addTo(layer)}
+  const op=c.on&&inWindow(c);L.circle([c.lat,c.lng],{radius:num(c.r,200),color:op?'#ff5a1f':'#888',weight:2,fillOpacity:op?.25:.08}).bindTooltip(`${esc(c.name)}（${num(c.pts)}点）`).addTo(layer)}
  for(const t of S.teams){const p=st.pos[t.id];if(!p||!Number.isFinite(p.lat))continue;
   L.circleMarker([p.lat,p.lng],{radius:10,color:'#fff',weight:3,fillColor:t.color,fillOpacity:1}).bindTooltip(`${esc(t.name)} ${hm(p.t)}`,{permanent:true,direction:'right'}).addTo(layer)}
  if(!fitted&&pts.length){map.fitBounds(pts,{padding:[30,30]});fitted=true}}
@@ -145,12 +231,37 @@ const act={
   else logAdd([{kind:'チェックイン',team:d.t,ref:c.id,pts:num(c.pts),label:'通過：'+c.name}])},
  cpon(d){const c=S.checkpoints.find(c=>c.id===d.id);if(c){c.on=!c.on;commit()}},
  addc(){const name=val('cn'),m=val('cl').match(/(-?\d+(?:\.\d+)?)\s*[,、 ]\s*(-?\d+(?:\.\d+)?)/);if(!name)return showAlert('地点名を入れてください');if(!m)return showAlert('座標は「35.0857, 138.8592」の形で入れてください');
-  S.checkpoints.push({id:'C'+uid(),name,area:val('ca'),pts:num(val('cpts'),10),lat:+m[1],lng:+m[2],r:num(val('cr'),200),on:true});showAlert('');commit()},
+  S.checkpoints.push({id:'C'+uid(),name,area:val('ca'),pts:num(val('cpts'),10),lat:+m[1],lng:+m[2],r:num(val('cr'),150),on:true,from:val('cfr'),to:val('cto'),memo:''});showAlert('');commit()},
  delc(d){S.checkpoints=S.checkpoints.filter(c=>c.id!==d.id);commit()},
  adj(){const t=val('at'),p=num(val('ap'));if(!t||!p)return;logAdd([{kind:'手動',team:t,pts:p,label:val('ar')||(p>0?'ボーナス':'減点')}])},
  undo(d){logDel([d.id])},
- preset(d){const p=PRESETS[d.i];$('#mt').value=p[0];$('#md').value=p[1];$('#mp').value=p[2];$('#mm').value=p[3];$('#mk').value=p[4]||''},
- issue(){const title=val('mt');if(!title)return;S.missions.push({id:'M'+uid(),title,desc:val('md'),pts:num(val('mp'),10),until:Date.now()+num(val('mm'),30)*60000,km:num(val('mk')),closed:false});commit()},
+ tpl(d){const r=tplForm(TEMPLATES[d.i]);form=r.form;showAlert(r.miss.length?`地点「${r.miss.join('」「')}」が見つかりません。「レース」タブで「チェックポイント候補」シートから取り込むか、地点を選び直してください。`:'');render()},
+ fcp(d){const i=form.cps.indexOf(d.id);if(i>=0)form.cps.splice(i,1);else form.cps.push(d.id);render()},
+ freset(){form=blank();render()},
+ issue(){const f=form,now=Date.now(),start=f.from?todayAt(f.from):now,until=f.to?todayAt(f.to):start+num(f.min,30)*60000;
+  try{const m=buildMission(f,start,until);m.cfg.announce=!(f.hide&&start>now);S.missions.push(m);form=blank();showAlert('');commit()}catch(e){showAlert(e.message)}},
+ // ---- 自動発令プラン ----
+ puse(d){const i=+d.i,k=plan.use.indexOf(i);if(k>=0)plan.use.splice(k,1);else plan.use.push(i);render()},
+ pmake(){const a=todayAt(plan.from),b=todayAt(plan.to),step=num(plan.every,15)*60000;
+  if(!(b>a))return showAlert('プランの終了時刻が開始時刻より前になっています');if(!(step>=60000))return showAlert('間隔（分）を入れてください');
+  const pool=[],skipped=[];
+  for(const i of plan.use){const t=TEMPLATES[i];try{buildMission(tplForm(t).form,a,a+60000);pool.push(i)}catch(e){skipped.push(`${t.title}（${e.message}）`)}}
+  const fixed=pool.filter(i=>TEMPLATES[i].from),rnd=pool.filter(i=>!TEMPLATES[i].from);
+  for(let i=rnd.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[rnd[i],rnd[j]]=[rnd[j],rnd[i]]}
+  const items=[];let k=0;
+  if(rnd.length)for(let s=a;s+5*60000<=b;s+=step){const i=rnd[k++%rnd.length];items.push(planItem(i,s,Math.min(s+num(TEMPLATES[i].min,30)*60000,b)))}
+  for(const i of fixed)items.push(planItem(i,todayAt(TEMPLATES[i].from),todayAt(TEMPLATES[i].to)));
+  plan.items=items.sort((x,y)=>x.m.start-y.m.start);
+  showAlert(skipped.length?`使えなかったテンプレート：${skipped.join('、')}`:'');render()},
+ pswap(d){const it=plan.items[+d.i],pool=plan.use.filter(i=>!TEMPLATES[i].from&&i!==it.i);if(!pool.length)return;
+  for(let n=0;n<20;n++){const i=pool[Math.floor(Math.random()*pool.length)];try{plan.items[+d.i]=planItem(i,it.m.start,Math.min(it.m.start+num(TEMPLATES[i].min,30)*60000,todayAt(plan.to)));break}catch(e){}}render()},
+ pdel(d){plan.items.splice(+d.i,1);render()},
+ psave(){if(!plan.items.length)return;const old=S.missions.filter(m=>m.cfg&&m.cfg.plan&&m.start>Date.now());
+  S.missions=S.missions.filter(m=>!old.includes(m)).concat(plan.items.map(x=>x.m));plan.items=[];
+  showAlert(`${S.missions.filter(m=>m.cfg&&m.cfg.plan&&m.start>Date.now()).length}件のミッションを予約しました。時刻になると自動でチームに届きます。`+(old.length?`（前に予約していた${old.length}件は入れ替えました）`:''));commit()},
+ pclear(){if(armed!=='pclear'){armed='pclear';render();return}armed='';const n=S.missions.length;S.missions=S.missions.filter(m=>!(m.cfg&&m.cfg.plan&&m.start>Date.now()));showAlert(`${n-S.missions.length}件の予約を取り消しました`);commit()},
+ importCps(d){if(d.r&&armed!=='import'){armed='import';render();return}armed='';if(pend||writing)return showAlert('保存中です。数秒待ってからもう一度押してください。');
+  busy++;showAlert('取り込み中…');st.call('importCps',{replace:!!d.r}).then(r=>{if(r.error)throw new Error(r.message);const i=r.imported||{};showAlert(`${i.count}地点を取り込みました。`+(i.skipped&&i.skipped.length?`座標がないため飛ばした地点：${i.skipped.join('、')}`:''))}).catch(e=>showAlert('取り込めませんでした（'+e.message+'）')).finally(()=>{busy--;render()})},
  mclear(d){const m=S.missions.find(m=>m.id===d.m);if(!m)return;
   if(C.hasClear(d.m,d.t))logDel(st.log.filter(e=>e.kind==='ミッション'&&e.ref===d.m&&e.team===d.t).map(e=>e.id));
   else logAdd([{kind:'ミッション',team:d.t,ref:m.id,pts:num(m.pts),label:'ミッション：'+m.title}])},
@@ -170,8 +281,12 @@ const act={
  wipe(){if(armed!=='wipe'){armed='wipe';render();return}armed='';logOp('wipe',{all:false},()=>{st.log=[];st.pos={};S.missions=[]})},
  wipeall(){if(armed!=='wipeall'){armed='wipeall';render();return}armed='';logOp('wipe',{all:true},()=>{st.log=[];st.pos={};S.missions=[];S.teams=[];S.players=[]})}
 };
-document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b||!act[b.dataset.act])return;if(!/^wipe/.test(b.dataset.act))armed='';act[b.dataset.act](b.dataset)});
+document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b||!act[b.dataset.act])return;if(!/^wipe|^importCps|^pclear/.test(b.dataset.act))armed='';act[b.dataset.act](b.dataset)});
+document.addEventListener('input',e=>{const t=e.target;if(t.dataset.f&&t.type!=='checkbox')form[t.dataset.f]=t.value;if(t.dataset.p&&t.type!=='checkbox')plan[t.dataset.p]=t.value});
 document.addEventListener('change',e=>{const t=e.target,d=t.dataset;
+ if(d.f){form[d.f]=t.type==='checkbox'?t.checked:t.value;if(d.f==='type'){form.cps=form.type==='reach'||form.type==='all'||form.type==='word'?form.cps:[];render()}return}
+ if(d.p){plan[d.p]=t.type==='checkbox'?t.checked:t.value;return}
+ if(d.pick){const c=S.checkpoints.find(c=>c.id===t.value);if(c){form.sc=c.lat+', '+c.lng;render()}return}
  if(d.move){const p=S.players.find(p=>p.id===d.move);if(p){p.team=t.value;commit()}}
  else if(d.tname){const tm=C.team(d.tname);if(tm&&t.value.trim()){tm.name=t.value.trim();commit()}}
  else if(d.rk){if(t.value)draft.ranks[d.rk]=+t.value;else delete draft.ranks[d.rk]}
