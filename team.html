@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>チームページ</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=Zen+Kaku+Gothic+New:wght@400;700;900&display=swap">
+<link rel="stylesheet" href="style.css">
+<style>
+.hero{color:#fff;padding:20px 0 22px;background:var(--tc,#15171c)}
+.hero h1{font-size:clamp(28px,7vw,44px);margin:0}
+.hero .big{display:flex;flex-wrap:wrap;gap:4px 22px;align-items:baseline;margin-top:8px}
+.hero .big b{font-family:"Dela Gothic One";font-weight:400;font-size:clamp(40px,12vw,64px);line-height:1}
+.hero .big span{font-weight:700;font-size:18px}
+.gps{display:grid;gap:10px;margin-bottom:18px}
+.ci{font-family:"Dela Gothic One";font-weight:400;font-size:24px;min-height:72px;border-radius:14px;background:var(--sig);color:#1a0d05}
+.stat{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:15px}
+.stat b{font-variant-numeric:tabular-nums}
+.msg{padding:12px 14px;border-radius:10px;font-weight:700;background:var(--card);border:1px solid var(--line)}
+.msg.ok{background:#19a35b;color:#fff;border:0}
+.msg.ng{background:#c62828;color:#fff;border:0}
+.sw{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.sw button{min-width:7em}
+.cps{list-style:none;margin:0;padding:0}
+.cps li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.cps li.done{color:var(--mut)}
+.cps .dd{font-weight:900;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+.pick{display:grid;gap:10px}
+.pick a{display:block;padding:18px;border-radius:12px;color:#fff;text-decoration:none;font-family:"Dela Gothic One";font-size:24px}
+</style>
+</head>
+<body>
+<section class="hero" id="hero"><div class="wrap"><h1 id="tname">チームページ</h1><div class="big" id="big"></div></div></section>
+<div class="alert" id="alert" hidden><div class="wrap" id="alertIn"></div></div>
+<main><div class="wrap" id="view"><p>読み込み中…</p></div></main>
+<script type="module">
+import { start, calc, places, getKey, esc, num, hm, left, km, dist } from './common.js';
+const $=s=>document.querySelector(s);
+const qs=new URLSearchParams(location.search),tid=qs.get('t');
+const LS=k=>'cpr-'+tid+'-'+k;
+const ls={get(k,d){try{const v=localStorage.getItem(LS(k));return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem(LS(k),JSON.stringify(v))}catch(e){}}};
+
+// 位置の記録：送信待ちのサンプル(q)と移動距離(meters)は端末に保存しておき、電波が戻ったらまとめて送る
+let C,cur=null,last=ls.get('last',null),meters=ls.get('dist',0),q=ls.get('q',[]),watch=null,lock=null,auto=false,msg={t:'',k:''},lastSend=0,sending=false;
+const st=start(getKey('cpr-team'),kind=>{if(kind==='error')showAlert(st.err);else if(kind==='state')showAlert('');
+ const p=st.pos[tid];if(p&&num(p.dist)>meters){meters=num(p.dist);ls.set('dist',meters)}if(kind!=='same')render()},{interval:10000});
+function showAlert(t){$('#alert').hidden=!t;$('#alertIn').textContent=t||''}
+const say=(t,k='')=>{msg={t,k};render()};
+
+function onPos(p,force){const c=p.coords;cur={lat:c.latitude,lng:c.longitude,ac:c.accuracy,t:Date.now()};
+ if(cur.ac<=60){if(!last){last=cur;ls.set('last',last)}else{const d=dist(last,cur),sec=Math.max(1,(cur.t-last.t)/1000);
+  if(d>=Math.max(30,cur.ac)){if(d/sec<90){meters+=d;ls.set('dist',meters)}last=cur;ls.set('last',last)}}}
+ q.push({lat:+cur.lat.toFixed(6),lng:+cur.lng.toFixed(6),ac:Math.round(cur.ac),t:cur.t});if(q.length>120)q=q.slice(-120);ls.set('q',q);
+ // 範囲に入っていそうなら、すぐ送る
+ const near=st.S.checkpoints.some(c=>c.on&&C&&!C.hasCp(c.id,tid)&&Number.isFinite(c.lat)&&dist(cur,c)<=num(c.r,200)+Math.min(cur.ac,50));
+ if(force||near||Date.now()-lastSend>=20000)send(force);render()}
+function onErr(e){say(e.code===1?'位置情報の利用が許可されていません。ブラウザの設定で許可してください。':'位置を取得できませんでした。空が見える場所で、もう一度試してください。','ng')}
+
+async function send(force){if(sending||!tid||!q.length)return;sending=true;lastSend=Date.now();const batch=q.slice();
+ try{const r=await st.call('pos',{team:tid,dist:Math.round(meters),pts:batch});if(r.error)throw new Error(r.message||r.error);
+  q=q.filter(s=>!batch.includes(s));ls.set('q',q);
+  if(r.added&&r.added.length)say(r.added.join(' / '),'ok');
+  else if(force)say(r.nearest?`まだ範囲外です。一番近い「${r.nearest.name}」まであと約${Math.max(0,r.nearest.d-r.nearest.r)}m（GPSの誤差 ±${r.ac}m）`:'チェックインできる地点はもうありません。',r.nearest?'ng':'')}
+ catch(e){if(force)say('送信できませんでした。電波のいい場所でもう一度押すか、そのまま待つと自動で送り直します。','ng')}
+ finally{sending=false}}
+setInterval(()=>{if(q.length&&Date.now()-lastSend>30000)send(false)},10000);
+
+async function keepAwake(){try{if(auto&&'wakeLock' in navigator&&document.visibilityState==='visible')lock=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',keepAwake);
+const act={
+ checkin(){say('位置を確認中…');navigator.geolocation.getCurrentPosition(p=>onPos(p,true),onErr,{enableHighAccuracy:true,maximumAge:0,timeout:20000})},
+ auto(){auto=!auto;if(auto){watch=navigator.geolocation.watchPosition(p=>onPos(p,false),onErr,{enableHighAccuracy:true,maximumAge:10000,timeout:30000});keepAwake();say('自動判定を始めました。この画面を開いたままにしてください。','')}
+  else{navigator.geolocation.clearWatch(watch);watch=null;try{lock&&lock.release()}catch(e){}lock=null;say('自動判定を止めました。','')}}
+};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(b&&act[b.dataset.act])act[b.dataset.act]()});
+
+function render(){C=calc(st);const S=st.S,t=C.team(tid);
+ if(!st.key){$('#tname').textContent='チームページ';$('#view').innerHTML='<p>本部から配られたQRコードで開いてください。</p>';return}
+ if(!tid||!t){$('#tname').textContent='チームを選んでください';$('#big').innerHTML='';
+  $('#view').innerHTML=st.ready?(S.teams.length?`<div class="pick">${S.teams.map(t=>`<a href="?t=${encodeURIComponent(t.id)}&k=${encodeURIComponent(st.key)}" style="background:${esc(t.color)}">${esc(t.name)}</a>`).join('')}</div>`:'<p>まだチームが作られていません。</p>'):'<p>読み込み中…</p>';return}
+ document.title=t.name;$('#hero').style.setProperty('--tc',t.color);$('#tname').textContent=t.name;
+ const r=C.rankTeams(),pl=places(r,'p'),i=r.findIndex(x=>x.t.id===tid);
+ $('#big').innerHTML=`<b>${C.teamPts(tid)}点</b><span>${pl[i]}位 / ${r.length}チーム</span><span>${esc(S.players.filter(p=>p.team===tid).map(p=>p.name).join('・'))}</span>`;
+ const ms=S.missions.filter(m=>!m.closed);
+ const cps=S.checkpoints.filter(c=>c.on||C.hasCp(c.id,tid)).map(c=>({c,done:C.hasCp(c.id,tid),d:cur&&Number.isFinite(c.lat)?dist(cur,c):null})).sort((a,b)=>(a.done-b.done)||((a.d??1e9)-(b.d??1e9)));
+ $('#view').innerHTML=`<div class="gps"><button class="ci" data-act="checkin">ここでチェックイン</button>
+ <div class="panel sw"><div><b>自動判定</b><div class="hint">画面を開いている間、近くを通ると自動でチェックインします</div></div><button class="${auto?'sig':'sub'}" data-act="auto">${auto?'ON':'OFF'}</button></div>
+ ${msg.t?`<div class="msg ${msg.k}">${esc(msg.t)}</div>`:''}
+ <div class="stat"><span>移動距離 <b>${km(meters)}</b></span><span>GPS誤差 <b>${cur?'±'+Math.round(cur.ac)+'m':'−'}</b></span><span>最終取得 <b>${cur?hm(cur.t):'−'}</b></span>${q.length?`<span>送信待ち <b>${q.length}件</b></span>`:''}</div></div>
+ ${ms.map(m=>{const on=C.hasClear(m.id,tid),k=num(m.km),b=(st.bases[m.id]||{})[tid],d=b!=null?Math.max(0,meters-num(b)):0;return `<div class="mis"><div class="mhead"><h3>${esc(m.title)}</h3><span class="cd" data-u="${num(m.until)}">${left(m.until)}</span></div><p>${esc(m.desc)}　<b>+${num(m.pts)}点</b>${on?'　<b>クリア済み</b>':''}</p>${k&&!on?(b==null?'<div class="hint">位置を送ると距離の計測が始まります</div>':`<div class="meter"><i style="width:${Math.min(100,d/(k*10))}%"></i></div><div class="hint">${km(d)} / ${k}km</div>`):''}</div>`}).join('')}
+ <div class="panel"><h3>チェックポイント</h3><ul class="cps">${cps.map(x=>`<li class="${x.done?'done':''}"><span><b>${esc(x.c.name)}</b>　${num(x.c.pts)}点<br><span class="hint">${esc(x.c.area)}・<a href="https://www.google.com/maps/search/?api=1&query=${num(x.c.lat)},${num(x.c.lng)}" target="_blank" rel="noopener">地図で見る</a></span></span><span class="dd">${x.done?'通過済み':x.d!=null?(x.d<1000?Math.round(x.d)+'m':km(x.d)):''}</span></li>`).join('')||'<li>チェックポイントはまだありません。</li>'}</ul></div>`}
+setInterval(()=>{for(const el of document.querySelectorAll('[data-u]'))el.textContent=left(+el.dataset.u)},1000);
+render();
+</script>
+</body>
+</html>

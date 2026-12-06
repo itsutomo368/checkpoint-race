@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>チェックポイントレース本部</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=Zen+Kaku+Gothic+New:wght@400;700;900&display=swap">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<section class="tower">
+  <div class="wrap">
+    <div class="thead"><h1>チェックポイントレース</h1><div class="who" id="who">接続中…</div></div>
+    <div class="rows" id="tower"></div>
+  </div>
+</section>
+<nav><div class="wrap tabs" id="tabs"></div></nav>
+<div class="alert" id="alert" hidden><div class="wrap" id="alertIn"></div></div>
+<div class="orders" id="orders" hidden><div class="wrap" id="ordersIn"></div></div>
+<main><div class="wrap"><div id="map" class="map" hidden></div><div id="view"></div></div></main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script type="module">
+import { start, calc, places, config, getKey, setKey, COLORS, NAMES, SCHED, esc, uid, num, hm, left, km } from './common.js';
+
+const PRESETS=[['バスで5km以上移動せよ','移動距離が自動でカウントされます',20,40,5],['チーム全員で名物を食べろ','全員が写った写真を本部に送ったらクリア',15,45,0],['30分以内に新しいチェックポイントへ','まだ行っていない地点ならどこでもOK',25,30,0],['地元の人におすすめを聞け','教えてもらった場所を本部に報告',10,30,0]];
+const TABS=[['teams','チーム決め'],['race','レース'],['missions','ミッション'],['games','対戦ゲーム'],['results','結果発表'],['board','掲示板']];
+const $=s=>document.querySelector(s);
+let S,C,tab='race',host=false,draft={game:'',ranks:{}},reveal={mode:'team',n:0},armed='',writing=false,again=false,pend=false,busy=0,tmr=0,held=false;
+
+const st=start(getKey('cpr-host'),kind=>{S=st.S;host=st.role==='host';
+ if(kind==='error'){showAlert(st.err);if(st.errCode==='key'){st.ready=false;st.role=''}}else if(kind==='state')showAlert('');
+ if(kind!=='same')render()},{interval:5000,accept:()=>!pend&&!writing&&busy===0,keep:()=>pend});
+S=st.S;
+function showAlert(t){$('#alert').hidden=!t;$('#alertIn').textContent=t||''}
+
+// 本部の設定（チーム・地点・ミッションなど）はまとめて保存
+function commit(){render();if(!host)return;pend=true;clearTimeout(tmr);tmr=setTimeout(flush,400)}
+async function flush(){if(writing){again=true;return}writing=true;pend=false;const cfg=JSON.parse(JSON.stringify(config(S)));
+ try{const r=await st.call('config',{cfg});if(r.error)throw new Error(r.message)}catch(e){showAlert('保存できませんでした（'+e.message+'）。5秒後にもう一度送ります。');pend=true;tmr=setTimeout(flush,5000)}
+ writing=false;if(again){again=false;if(pend){clearTimeout(tmr);flush()}}}
+// 得点の記録は1件ずつ送る（画面には先に反映）
+async function logOp(a,body,local){busy++;local();render();try{const r=await st.call(a,body);if(r.error)throw new Error(r.message)}catch(e){showAlert('記録できませんでした（'+e.message+'）')}finally{busy--}}
+const logAdd=entries=>logOp('addLog',{entries},()=>{for(const e of entries)st.log.push({id:'tmp'+uid(),t:Date.now(),by:'本部',...e})});
+const logDel=ids=>logOp('delLog',{ids},()=>{st.log=st.log.filter(e=>!ids.includes(e.id))});
+
+function renderTop(){
+ $('#who').innerHTML=st.role?`<span>${host?'本部モード':'閲覧モード'}</span>${busy||writing||pend?'<span class="busy">保存中…</span>':''}<button data-act="logout">${host?'ログアウト':'本部ログイン'}</button>`:'';
+ const r=C.rankTeams(),max=Math.max(1,...r.map(x=>x.p)),pl=places(r,'p');
+ $('#tower').innerHTML=r.length?r.map((x,i)=>`<div class="row"><span class="pos">${pl[i]}</span><span class="tn">${esc(x.t.name)}<small>${x.m}人</small></span><div class="trk"><div class="bar" style="width:${Math.max(2,x.p/max*100)}%;background-color:${esc(x.t.color)}"></div></div><span class="sc">${x.p}</span></div>`).join(''):`<p class="empty">${st.ready?'まだチームがありません。':st.role===''&&!st.key?'合言葉を入れてください。':'読み込み中…'}</p>`;
+ const a=S.missions.filter(m=>!m.closed);$('#orders').hidden=!a.length;$('#ordersIn').innerHTML=a.map(m=>`<span>発令中：${esc(m.title)}（+${num(m.pts)}）残り <b data-u="${num(m.until)}">${left(m.until)}</b></span>`).join('');
+ const tabs=host?TABS:st.role?TABS.filter(t=>t[0]==='board'):[];$('#tabs').innerHTML=tabs.map(t=>`<a href="#${t[0]}" class="${t[0]===tab?'on':''}">${t[1]}</a>`).join('');
+}
+const base=location.href.replace(/[?#].*$/,'').replace(/[^/]*$/,'');
+const teamLink=id=>base+'team.html?t='+encodeURIComponent(id)+'&k='+encodeURIComponent(st.teamKey);
+const boardLink=()=>base+'index.html?k='+encodeURIComponent(st.teamKey)+'#board';
+function qr(url){try{const q=qrcode(0,'M');q.addData(url);q.make();return q.createSvgTag({cellSize:4,margin:0,scalable:true})}catch(e){return ''}}
+
+const V={};
+V.gate=()=>`<div class="gate panel"><h3>合言葉を入れてください</h3><p class="hint">本部は本部用の合言葉、掲示板を見るだけならチーム用の合言葉です（GASの Code.gs の先頭に書いたもの）。</p><form id="gate"><label for="key">合言葉</label><input id="key" type="password" autocomplete="current-password"><div style="margin-top:12px"><button>はじめる</button></div></form></div>`;
+V.teams=()=>`<h2>チーム決め</h2><p class="lede">参加者を1行に1人ずつ入れて、チーム数を選んで「ランダムに分ける」。各チームのQRコードを、そのチームの「位置情報係」のスマホで読み取ってもらいます。</p>
+<div class="grid2"><div class="teams">${S.teams.map(t=>`<div class="tcard"><header style="background:${esc(t.color)}"><input id="tn-${esc(t.id)}" data-tname="${esc(t.id)}" value="${esc(t.name)}" aria-label="チーム名"></header><ul>${S.players.filter(p=>p.team===t.id).map(p=>`<li><span>${esc(p.name)}</span><span class="inl" style="flex:none;gap:4px"><select data-move="${esc(p.id)}" aria-label="移動先">${S.teams.map(o=>`<option value="${esc(o.id)}"${o.id===t.id?' selected':''}>${esc(o.name)}</option>`).join('')}</select><button class="sub sm" data-act="delp" data-id="${esc(p.id)}" aria-label="削除">×</button></span></li>`).join('')||'<li>メンバーなし</li>'}</ul><footer><div class="qr">${qr(teamLink(t.id))}</div><a href="${esc(teamLink(t.id))}" target="_blank" rel="noopener">チームページを開く</a><button class="sub sm" data-act="copy" data-url="${esc(teamLink(t.id))}">リンクをコピー</button></footer></div>`).join('')||'<p class="hint">チームはまだありません。</p>'}</div>
+<div style="display:grid;gap:18px"><div class="panel"><h3>参加者とチーム数</h3><label for="names">参加者（1行に1人）</label><textarea id="names">${esc(S.players.map(p=>p.name).join('\n'))}</textarea>
+<div class="inl"><div><label for="tcount">チーム数</label><select id="tcount">${[2,3,4,5,6].map(n=>`<option${n===(S.teams.length||3)?' selected':''}>${n}</option>`).join('')}</select></div><button class="sig nb" data-act="split">ランダムに分ける</button></div>
+<p class="hint">分け直してもチームのIDと得点は残ります（チーム数を減らすと、消えたチームの得点は数えられなくなります）。</p></div>
+<div class="panel"><h3>掲示板のリンク</h3><p class="hint">教室のモニターや参加者のスマホ用。本部の操作はできません。</p><div class="qr" style="display:inline-block;margin:8px 0">${qr(boardLink())}</div><div><button class="sub sm" data-act="copy" data-url="${esc(boardLink())}">リンクをコピー</button></div></div></div></div>`;
+
+V.race=()=>{const tm=S.teams,now=Date.now();return `<h2>レース</h2><p class="lede">チームページが位置情報を送ると、範囲内に入った地点は自動でチェックインされます。電波やGPSの不調で入らなかったときは、チームの色ボタンを押して手動で入れたり取り消したりできます。</p>
+<div class="grid2"><div><div class="panel scroll"><table><thead><tr><th>チェックポイント</th><th class="num">点</th><th>通過したチーム</th><th></th></tr></thead><tbody>${S.checkpoints.map(c=>`<tr${c.on?'':' style="opacity:.55"'}><td><b>${esc(c.name)}</b><br><span class="hint">${esc(c.area)}・半径${num(c.r)}m・<a href="https://www.google.com/maps?q=${num(c.lat)},${num(c.lng)}" target="_blank" rel="noopener">地図</a></span></td><td class="num">${num(c.pts)}</td><td><div class="chips">${tm.map(t=>{const on=C.hasCp(c.id,t.id);return `<button class="chip${on?' on':''}" style="--c:${esc(t.color)}" data-act="cp" data-c="${esc(c.id)}" data-t="${esc(t.id)}" aria-pressed="${on}">${esc(t.name)}</button>`}).join('')}</div></td><td><div class="inl" style="flex-wrap:nowrap;gap:4px"><button class="sub sm nb" data-act="cpon" data-id="${esc(c.id)}">${c.on?'出現中':'休止中'}</button><button class="sub sm nb" data-act="delc" data-id="${esc(c.id)}" aria-label="地点を削除">×</button></div></td></tr>`).join('')}</tbody></table>
+<div class="inl" style="margin-top:12px"><div><label for="cn">地点名</label><input id="cn" placeholder="例：沼津港"></div><div><label for="ca">エリア</label><input id="ca" placeholder="例：沼津市"></div></div>
+<div class="inl"><div style="flex:2 1 14em"><label for="cl">座標（Googleマップで右クリック→数字をクリックでコピー）</label><input id="cl" placeholder="35.0857, 138.8592"></div><div style="flex:0 1 6em"><label for="cr">半径m</label><input id="cr" type="number" value="200"></div><div style="flex:0 1 6em"><label for="cpts">点</label><input id="cpts" type="number" value="20"></div><button class="nb" data-act="addc">地点を追加</button></div>
+<p class="hint">「休止中」の地点はチェックインできません。時間で出現する地点はこれで切り替えます。地点はスプレッドシートの「レース_チェックポイント」シートで直接直してもOKです。最初から入っている地点の座標はおおよそなので、本番前に確認してください。</p></div></div>
+<div style="display:grid;gap:18px"><div class="panel scroll"><h3>チームの現在地</h3><table><thead><tr><th>チーム</th><th>最終更新</th><th class="num">移動距離</th><th></th></tr></thead><tbody>${tm.map(t=>{const p=st.pos[t.id];return `<tr><td><span class="dot" style="--c:${esc(t.color)}"></span>${esc(t.name)}</td><td>${p?`<span class="${now-num(p.t)>300000?'stale':''}">${hm(p.t)}</span>`:'<span class="hint">未接続</span>'}</td><td class="num">${p?km(p.dist):'−'}</td><td>${p?`<a href="https://www.google.com/maps?q=${num(p.lat)},${num(p.lng)}" target="_blank" rel="noopener">地図</a>`:''}</td></tr>`}).join('')}</tbody></table><p class="hint">5分以上更新がないと赤くなります（画面が消えている可能性）。</p></div>
+<div class="panel"><h3>手動で加点・減点</h3><div class="inl"><div><label for="at">チーム</label><select id="at">${tm.map(t=>`<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select></div><div style="flex:0 1 6em"><label for="ap">点</label><input id="ap" type="number" value="10"></div></div><label for="ar">理由</label><input id="ar" placeholder="例：写真ボーナス"><div style="margin-top:10px"><button data-act="adj">記録する</button></div></div>
+<div class="panel"><h3>得点の記録</h3>${logList()}</div></div></div>`};
+function logList(){const items=st.log.filter(e=>e.team).slice().sort((a,b)=>b.t-a.t);
+ if(!items.length)return '<p class="hint">まだ記録はありません。</p>';
+ return `<ul class="log">${items.map(e=>{const w=C.team(e.team);return `<li><time>${hm(e.t)}</time><span><span class="dot" style="--c:${esc(w?w.color:'#888')}"></span>${esc(w?w.name:'?')}・${esc(e.label)}${e.by==='GPS'?'（GPS）':''}</span><span class="pp${num(e.pts)<0?' neg':''}">${num(e.pts)>0?'+':''}${num(e.pts)}</span><button class="sub sm" data-act="undo" data-id="${esc(e.id)}">取消</button></li>`}).join('')}</ul>`}
+
+V.missions=()=>`<h2>ミッション</h2><p class="lede">発令すると全チームのスマホに残り時間つきで表示されます。距離（km）を入れたミッションは、チームの移動距離から自動でクリア判定します。それ以外は、クリアしたチームのボタンを本部が押します。</p>
+<div class="grid2"><div>${S.missions.slice().reverse().map(m=>`<div class="mis${m.closed?' closed':''}"><div class="mhead"><h3>${esc(m.title)}</h3>${m.closed?'<span class="hint">終了</span>':`<span class="cd" data-u="${num(m.until)}">${left(m.until)}</span>`}</div><p>${esc(m.desc)}　<b>クリアで +${num(m.pts)}点</b>${num(m.km)?`<br>自動判定：発令から${num(m.km)}km移動`:''}</p>
+${num(m.km)?S.teams.map(t=>{const p=st.pos[t.id],b=(st.bases[m.id]||{})[t.id],d=p&&b!=null?Math.max(0,num(p.dist)-num(b)):0;return `<div class="hint"><span class="dot" style="--c:${esc(t.color)}"></span>${esc(t.name)} ${b==null?'計測待ち':km(d)+' / '+num(m.km)+'km'}</div>`}).join(''):''}
+<div class="chips" style="margin-top:8px">${S.teams.map(t=>{const on=C.hasClear(m.id,t.id);return `<button class="chip${on?' on':''}" style="--c:${esc(t.color)}" data-act="mclear" data-m="${esc(m.id)}" data-t="${esc(t.id)}" aria-pressed="${on}">${esc(t.name)}${on?' クリア':''}</button>`}).join('')}</div><div class="inl" style="margin-top:10px">${m.closed?`<button class="sub sm nb" data-act="mopen" data-id="${esc(m.id)}">再開</button>`:`<button class="sub sm nb" data-act="mext" data-id="${esc(m.id)}">+10分</button><button class="sub sm nb" data-act="mclose" data-id="${esc(m.id)}">終了にする</button>`}</div></div>`).join('')||'<p class="hint">まだミッションはありません。右のフォームから発令してください。</p>'}</div>
+<div class="panel"><h3>新しいミッションを発令</h3><div class="presets">${PRESETS.map((p,i)=>`<button class="sub sm" data-act="preset" data-i="${i}">${esc(p[0])}</button>`).join('')}</div>
+<label for="mt">ミッション名</label><input id="mt"><label for="md">クリア条件</label><input id="md"><div class="inl"><div><label for="mp">得点</label><input id="mp" type="number" value="20"></div><div><label for="mm">制限時間（分）</label><input id="mm" type="number" value="30"></div><div><label for="mk">距離で自動判定（km）</label><input id="mk" type="number" step="0.5" placeholder="空なら手動"></div></div><div style="margin-top:12px"><button class="sig" data-act="issue">発令する</button></div>
+<p class="hint">移動距離は歩きも乗り物も区別せずに数えます。「バスで」のような条件は写真などで本部が確認してください。</p></div></div>`;
+
+V.games=()=>{const n=S.players.length,rounds=[];for(const e of st.log)if(e.kind==='ゲーム'){let r=rounds.find(x=>x.gid===e.ref);if(!r)rounds.push(r={gid:e.ref,label:e.label.replace(/ \d+位$/,''),t:e.t,n:0});r.n++}
+ return `<h2>対戦ゲーム</h2><p class="lede">試合ごとに順位を入れて「ポイントを加算」。個人の合計は「チームのレース得点 × 倍率 ＋ 対戦ゲームのポイント」です。</p>
+<div class="grid2"><div class="panel"><h3>試合の結果を入力</h3><div class="inl"><div><label for="gg">ゲーム</label><select id="gg">${S.games.map(g=>`<option${g===draft.game?' selected':''}>${esc(g)}</option>`).join('')}</select></div><button class="sub nb" data-act="clearrk">順位をクリア</button></div>
+<label>順位（参加しなかった人は「−」のまま）</label><div class="rk">${S.players.map(p=>{const t=C.team(p.team);return `<div><span><span class="dot" style="--c:${esc(t?t.color:'#888')}"></span>${esc(p.name)}</span><select data-rk="${esc(p.id)}" aria-label="${esc(p.name)}の順位"><option value="">−</option>${Array.from({length:n},(_,i)=>`<option value="${i+1}"${draft.ranks[p.id]==i+1?' selected':''}>${i+1}位</option>`).join('')}</select></div>`}).join('')||'<p class="hint">先にチームを作成してください。</p>'}</div>
+<div style="margin-top:14px"><button class="sig" data-act="score">ポイントを加算</button></div>
+<h3 style="margin-top:22px">これまでの試合</h3>${rounds.length?`<ul class="log">${rounds.reverse().map(r=>`<li><time>${hm(r.t)}</time><span>${esc(r.label)}</span><span class="hint">${r.n}人</span><button class="sub sm" data-act="delround" data-id="${esc(r.gid)}">取消</button></li>`).join('')}</ul>`:'<p class="hint">まだ試合はありません。</p>'}</div>
+<div style="display:grid;gap:18px"><div class="panel"><h3>順位ごとのポイント</h3><label for="rp">1位から順にカンマ区切り（ここにない順位は0点）</label><input id="rp" value="${esc(S.rankPts.join(', '))}"><label for="cf">レース得点の倍率</label><input id="cf" type="number" step="0.1" value="${num(S.coef,1)}"><p class="hint">倍率1なら、チームが120点のとき各メンバーに120点が入った状態から対戦ゲームが始まります。</p>
+<label for="ng">ゲームを追加</label><div class="inl"><input id="ng" placeholder="例：マリオカート"><button class="nb" data-act="addg">追加</button></div></div>
+<div class="panel scroll"><h3>個人ランキング</h3>${pTable()}</div></div></div>`};
+function pTable(){const r=C.rankPlayers(),pl=places(r,'tot');return r.length?`<table><thead><tr><th class="num">順位</th><th>名前</th><th class="num">レース</th><th class="num">ゲーム</th><th class="num">合計</th></tr></thead><tbody>${r.map((x,i)=>`<tr><td class="num">${pl[i]}</td><td><span class="dot" style="--c:${esc(x.t?x.t.color:'#888')}"></span>${esc(x.p.name)}</td><td class="num">${x.tot-x.g}</td><td class="num">${x.g}</td><td class="num"><b>${x.tot}</b></td></tr>`).join('')}</tbody></table>`:'<p class="hint">参加者がいません。</p>'}
+
+V.results=()=>{const tt=reveal.mode==='team',list=tt?C.rankTeams().map(x=>({n:x.t.name,s:`${x.m}人`,p:x.p,c:x.t.color})):C.rankPlayers().map(x=>({n:x.p.name,s:x.t?x.t.name:'',p:x.tot,c:x.t?x.t.color:'#888'})),pl=places(list,'p'),L=list.length,shown=Math.min(reveal.n,L);
+ return `<h2>結果発表</h2><p class="lede">プロジェクターに映して「次を発表」を押すと、最下位から1つずつ順位が開きます。13:00の中間発表はチーム順位、18:10の最終発表は個人順位で使えます。</p>
+<div class="stage"><div class="ctl"><button class="sub${tt?' on':''}" data-act="rmode" data-m="team">チーム順位</button><button class="sub${tt?'':' on'}" data-act="rmode" data-m="indiv">個人順位</button><button class="sig" data-act="rnext"${shown>=L?' disabled':''}>${shown>=L?'発表おわり':`次を発表（${pl[L-1-shown]}位）`}</button><button class="sub" data-act="rall">全部見せる</button><button class="sub" data-act="rreset">伏せる</button></div>
+<div class="pod">${list.map((x,i)=>{const open=i>=L-shown,just=open&&i===L-shown;return `<div class="pr${open?'':' hid'}${open&&pl[i]===1?' first':''}${just?' pop':''}"><span class="r">${pl[i]}</span><span class="n">${open?`<span class="dot" style="--c:${esc(x.c)}"></span>${esc(x.n)}<small>${esc(x.s)}</small>`:'？？？'}</span><span class="p">${open?x.p+'点':'−'}</span></div>`}).join('')||'<p>まだ参加者がいません。</p>'}</div></div>
+<div class="panel" style="margin-top:28px"><h3>大会のリセット</h3><p class="hint" style="margin-bottom:10px">リハーサルの記録を消すときに使います。地点・ゲーム・ポイント設定は残ります。</p><div class="inl"><button class="warn nb" data-act="wipe">${armed==='wipe'?'もう一度押すと得点・ミッション・現在地を全部消します':'得点・ミッションを消す'}</button><button class="warn nb" data-act="wipeall">${armed==='wipeall'?'もう一度押すと参加者もチームも消します':'参加者・チームも消す'}</button></div></div>`};
+
+V.board=()=>{const now=new Date(),mins=now.getHours()*60+now.getMinutes();let cur=-1;SCHED.forEach((s,i)=>{const[h,m]=s[0].split(':');if(mins>=h*60+ +m)cur=i});
+ const a=S.missions.filter(m=>!m.closed);return `<h2>掲示板</h2><p class="lede">教室のモニターや各自のスマホで開いておくと、ミッションと順位が自動で更新されます。</p>
+<div class="grid2"><div>${a.length?a.map(m=>`<div class="mis"><div class="mhead"><h3>${esc(m.title)}</h3><span class="cd" data-u="${num(m.until)}">${left(m.until)}</span></div><p>${esc(m.desc)}　<b>+${num(m.pts)}点</b></p><div class="chips">${S.teams.filter(t=>C.hasClear(m.id,t.id)).map(t=>`<span class="chip on" style="--c:${esc(t.color)}">${esc(t.name)} クリア</span>`).join('')}</div></div>`).join(''):'<div class="panel"><h3>発令中のミッションはありません</h3><p class="hint">次の指令を待て。</p></div>'}
+<div class="panel scroll" style="margin-top:14px"><h3>個人ランキング</h3>${pTable()}</div></div>
+<div class="panel"><h3>今日のスケジュール</h3><ul class="sched">${SCHED.map((s,i)=>`<li class="${i===cur?'now':i<cur?'past':''}"><time>${s[0]}</time><span>${esc(s[1])}</span></li>`).join('')}</ul></div></div>`};
+
+// 地図（レース・掲示板タブで表示）
+let map=null,layer=null,fitted=false;
+function drawMap(){const show=st.ready&&(tab==='race'||tab==='board')&&typeof L!=='undefined';$('#map').hidden=!show;if(!show)return;
+ if(!map){map=L.map('map');L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'&copy; OpenStreetMap contributors'}).addTo(map);layer=L.layerGroup().addTo(map);map.setView([35.12,138.9],10)}
+ setTimeout(()=>map.invalidateSize(),0);layer.clearLayers();const pts=[];
+ for(const c of S.checkpoints){if(!Number.isFinite(c.lat)||!Number.isFinite(c.lng))continue;pts.push([c.lat,c.lng]);
+  L.circle([c.lat,c.lng],{radius:num(c.r,200),color:c.on?'#ff5a1f':'#888',weight:2,fillOpacity:c.on?.25:.08}).bindTooltip(`${esc(c.name)}（${num(c.pts)}点）`).addTo(layer)}
+ for(const t of S.teams){const p=st.pos[t.id];if(!p||!Number.isFinite(p.lat))continue;
+  L.circleMarker([p.lat,p.lng],{radius:10,color:'#fff',weight:3,fillColor:t.color,fillOpacity:1}).bindTooltip(`${esc(t.name)} ${hm(p.t)}`,{permanent:true,direction:'right'}).addTo(layer)}
+ if(!fitted&&pts.length){map.fitBounds(pts,{padding:[30,30]});fitted=true}}
+
+function render(){C=calc(st);
+ if(!st.role){tab='gate'}else if(tab==='gate'||(!host&&tab!=='board'))tab=host?(TABS.some(t=>t[0]===location.hash.slice(1))?location.hash.slice(1):'race'):'board';
+ renderTop();drawMap();
+ const f=document.activeElement;if(f&&$('#view').contains(f)&&/INPUT|TEXTAREA/.test(f.tagName)){held=true;return}held=false;
+ $('#view').innerHTML=st.role||!st.key||st.errCode==='key'?V[tab]():'<p>読み込み中…</p>'}
+function route(){const h=location.hash.slice(1);if(st.role)tab=TABS.some(t=>t[0]===h)?h:(host?'race':'board');render()}
+window.addEventListener('hashchange',route);
+document.addEventListener('focusout',()=>setTimeout(()=>{if(held)render()},0));
+document.addEventListener('submit',e=>{if(e.target.id!=='gate')return;e.preventDefault();const k=$('#key').value.trim();if(!k)return;setKey('cpr-host',k);st.key=k;st.rev=0;showAlert('');$('#view').innerHTML='<p>確認中…</p>';st.poll()});
+
+const val=id=>{const el=document.getElementById(id);return el?el.value.trim():''};
+const act={
+ logout(){setKey('cpr-host','');st.key='';st.role='';st.ready=false;st.rev=0;host=false;render()},
+ copy(d){navigator.clipboard.writeText(d.url).then(()=>showAlert(''),()=>showAlert('コピーできませんでした：'+d.url))},
+ split(){const names=val('names').split(/\n/).map(s=>s.trim()).filter(Boolean);const n=num(val('tcount'),3);if(!names.length)return;
+  const teams=Array.from({length:n},(_,i)=>S.teams[i]||{id:'T'+uid(),name:NAMES[i]+'チーム',color:COLORS[i]});const old=new Map(S.players.map(p=>[p.name,p.id]));
+  const sh=names.slice();for(let i=sh.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[sh[i],sh[j]]=[sh[j],sh[i]]}
+  S.teams=teams;S.players=sh.map((name,i)=>({id:old.get(name)||'P'+uid(),name,team:teams[i%n].id}));commit()},
+ delp(d){S.players=S.players.filter(p=>p.id!==d.id);commit()},
+ cp(d){const c=S.checkpoints.find(c=>c.id===d.c);if(!c)return;
+  if(C.hasCp(d.c,d.t))logDel(st.log.filter(e=>e.kind==='チェックイン'&&e.ref===d.c&&e.team===d.t).map(e=>e.id));
+  else logAdd([{kind:'チェックイン',team:d.t,ref:c.id,pts:num(c.pts),label:'通過：'+c.name}])},
+ cpon(d){const c=S.checkpoints.find(c=>c.id===d.id);if(c){c.on=!c.on;commit()}},
+ addc(){const name=val('cn'),m=val('cl').match(/(-?\d+(?:\.\d+)?)\s*[,、 ]\s*(-?\d+(?:\.\d+)?)/);if(!name)return showAlert('地点名を入れてください');if(!m)return showAlert('座標は「35.0857, 138.8592」の形で入れてください');
+  S.checkpoints.push({id:'C'+uid(),name,area:val('ca'),pts:num(val('cpts'),10),lat:+m[1],lng:+m[2],r:num(val('cr'),200),on:true});showAlert('');commit()},
+ delc(d){S.checkpoints=S.checkpoints.filter(c=>c.id!==d.id);commit()},
+ adj(){const t=val('at'),p=num(val('ap'));if(!t||!p)return;logAdd([{kind:'手動',team:t,pts:p,label:val('ar')||(p>0?'ボーナス':'減点')}])},
+ undo(d){logDel([d.id])},
+ preset(d){const p=PRESETS[d.i];$('#mt').value=p[0];$('#md').value=p[1];$('#mp').value=p[2];$('#mm').value=p[3];$('#mk').value=p[4]||''},
+ issue(){const title=val('mt');if(!title)return;S.missions.push({id:'M'+uid(),title,desc:val('md'),pts:num(val('mp'),10),until:Date.now()+num(val('mm'),30)*60000,km:num(val('mk')),closed:false});commit()},
+ mclear(d){const m=S.missions.find(m=>m.id===d.m);if(!m)return;
+  if(C.hasClear(d.m,d.t))logDel(st.log.filter(e=>e.kind==='ミッション'&&e.ref===d.m&&e.team===d.t).map(e=>e.id));
+  else logAdd([{kind:'ミッション',team:d.t,ref:m.id,pts:num(m.pts),label:'ミッション：'+m.title}])},
+ mext(d){const m=S.missions.find(m=>m.id===d.id);m.until=Math.max(Date.now(),num(m.until))+600000;commit()},
+ mclose(d){S.missions.find(m=>m.id===d.id).closed=true;commit()},
+ mopen(d){const m=S.missions.find(m=>m.id===d.id);m.closed=false;if(m.until<Date.now())m.until=Date.now()+600000;commit()},
+ clearrk(){draft.ranks={};render()},
+ score(){const g=val('gg')||S.games[0]||'ゲーム';const ent=Object.entries(draft.ranks).filter(([,r])=>r);if(!ent.length)return;
+  const no=new Set(st.log.filter(e=>e.kind==='ゲーム'&&e.label.startsWith(g+' 第')).map(e=>e.ref)).size+1,gid='G'+uid(),round=`${g} 第${no}戦`;
+  draft.ranks={};logAdd(ent.map(([pid,r])=>({kind:'ゲーム',player:pid,ref:gid,pts:num(S.rankPts[r-1]),label:`${round} ${r}位`})))},
+ delround(d){logDel(st.log.filter(e=>e.kind==='ゲーム'&&e.ref===d.id).map(e=>e.id))},
+ addg(){const g=val('ng');if(g&&!S.games.includes(g)){S.games.push(g);draft.game=g;commit()}},
+ rmode(d){reveal={mode:d.m,n:0};render()},
+ rnext(){reveal.n++;render()},
+ rall(){reveal.n=1e6;render()},
+ rreset(){reveal.n=0;render()},
+ wipe(){if(armed!=='wipe'){armed='wipe';render();return}armed='';logOp('wipe',{all:false},()=>{st.log=[];st.pos={};S.missions=[]})},
+ wipeall(){if(armed!=='wipeall'){armed='wipeall';render();return}armed='';logOp('wipe',{all:true},()=>{st.log=[];st.pos={};S.missions=[];S.teams=[];S.players=[]})}
+};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b||!act[b.dataset.act])return;if(!/^wipe/.test(b.dataset.act))armed='';act[b.dataset.act](b.dataset)});
+document.addEventListener('change',e=>{const t=e.target,d=t.dataset;
+ if(d.move){const p=S.players.find(p=>p.id===d.move);if(p){p.team=t.value;commit()}}
+ else if(d.tname){const tm=C.team(d.tname);if(tm&&t.value.trim()){tm.name=t.value.trim();commit()}}
+ else if(d.rk){if(t.value)draft.ranks[d.rk]=+t.value;else delete draft.ranks[d.rk]}
+ else if(t.id==='gg')draft.game=t.value;
+ else if(t.id==='rp'){const a=t.value.split(/[,、\s]+/).filter(Boolean).map(Number).filter(Number.isFinite);if(a.length){S.rankPts=a;commit()}}
+ else if(t.id==='cf'){S.coef=num(t.value,1);commit()}});
+setInterval(()=>{for(const el of document.querySelectorAll('[data-u]'))el.textContent=left(+el.dataset.u)},1000);
+render();
+</script>
+</body>
+</html>

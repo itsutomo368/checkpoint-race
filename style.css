@@ -1,0 +1,122 @@
+/* VOICE occasion: a one-day party race run from a classroom; loud team colours, clear working parts
+   IDEA race control board: a timing tower of team colours with mission orders posted beside it
+   PICTURE the live standings tower at the top, team bars growing as points come in; the race map below it
+   COLOUR asphalt ink band, white ground, team colours red/blue/yellow/green, signal orange for orders
+   TYPE Dela Gothic One for names and scores + Zen Kaku Gothic New for text
+   LAYOUT tower band full width, sticky tab row, one working panel below; phone stacks everything */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121419);--ink:light-dark(#15171c,#eef0f4);--mut:light-dark(#5d6370,#9aa1ad);--line:light-dark(#e2e4ea,#2a2e37);--card:light-dark(#f5f6f8,#1b1e25);--tow:#15171c;--sig:#ff5a1f}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 "Zen Kaku Gothic New","Hiragino Sans","Yu Gothic",sans-serif;overflow-x:clip}
+h1,h2,.d{font-family:"Dela Gothic One","Zen Kaku Gothic New",sans-serif;font-weight:400;letter-spacing:-.01em;line-height:1.1}
+a{color:inherit}
+.wrap{max-width:1240px;margin:0 auto;padding:0 max(4vw,16px)}
+.tower{background:var(--tow);color:#fff;padding:22px 0 18px}
+.thead{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 16px;margin-bottom:14px}
+.tower h1{font-size:clamp(26px,4vw,40px);margin:0}
+.who{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px;color:#b9bfca}
+.who button{min-height:36px;padding:6px 12px;font-size:14px;background:#fff;color:var(--tow)}
+.rows{display:grid;gap:8px}
+.row{display:grid;grid-template-columns:2.2em minmax(6em,10em) minmax(0,1fr) 4.2em;align-items:center;gap:10px}
+.pos{font-family:"Dela Gothic One";font-size:22px;color:#8d94a1;text-align:right}
+.tn{font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tn small{display:block;font-weight:400;font-size:13px;color:#a8afbb}
+.trk{height:34px;background:#252a33;border-radius:4px;overflow:hidden}
+.bar{height:100%;border-radius:4px;transition:width .6s cubic-bezier(.2,.8,.2,1);background-image:repeating-linear-gradient(115deg,transparent 0 14px,rgba(255,255,255,.14) 14px 22px)}
+.sc{font-family:"Dela Gothic One";font-size:26px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.empty{color:#a8afbb;font-size:15px;padding:8px 0}
+nav{position:sticky;top:0;z-index:1000;background:var(--bg);border-bottom:1px solid var(--line)}
+.tabs{display:flex;gap:4px;overflow-x:auto;padding:8px 0}
+.tabs a{flex:none;text-decoration:none;color:var(--ink);font-weight:700;padding:10px 16px;border-radius:999px;min-height:44px;display:flex;align-items:center}
+.tabs a:hover{background:var(--card)}
+.tabs a.on{background:var(--ink);color:var(--bg)}
+.orders{background:var(--sig);color:#1a0d05}
+.orders .wrap{display:flex;flex-wrap:wrap;gap:6px 18px;padding-top:10px;padding-bottom:10px;font-weight:700}
+.orders span{white-space:nowrap}
+.alert{background:#c62828;color:#fff;padding:10px 0;font-weight:700}
+main{padding:28px 0 64px}
+h2{font-size:clamp(24px,3vw,32px);margin:0 0 6px}
+.lede{color:var(--mut);margin:0 0 20px;max-width:68ch}
+.grid2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:24px;align-items:start}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px}
+.panel h3{margin:0 0 12px;font-size:17px}
+label{display:block;font-size:14px;font-weight:700;margin:10px 0 4px}
+input,select,textarea{font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1.5px solid var(--line);border-radius:8px;padding:9px 11px;min-height:44px;width:100%}
+textarea{min-height:150px;resize:vertical}
+input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{outline:3px solid var(--sig);outline-offset:1px}
+.inl{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
+.inl>*{flex:1 1 8em}
+.inl>.nb{flex:0 0 auto}
+button{font:inherit;font-weight:700;border:0;border-radius:8px;padding:10px 16px;min-height:44px;cursor:pointer;background:var(--ink);color:var(--bg)}
+button:hover{filter:brightness(1.15)}
+button:active{transform:translateY(1px)}
+button:disabled{opacity:.5;cursor:default}
+button.sub{background:transparent;color:var(--ink);border:1.5px solid var(--line)}
+button.sig{background:var(--sig);color:#1a0d05}
+button.warn{background:#c62828;color:#fff}
+button.sm{min-height:36px;padding:6px 10px;font-size:14px}
+.hint{font-size:13px;color:var(--mut);margin:6px 0 0}
+.teams{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}
+.tcard{border-radius:10px;border:1px solid var(--line);overflow:hidden;background:var(--bg)}
+.tcard header{padding:10px 12px;color:#fff;display:flex;gap:8px;align-items:center}
+.tcard header input{background:rgba(255,255,255,.2);border:0;color:#fff;font-weight:900;min-height:38px}
+.tcard ul{list-style:none;margin:0;padding:6px 12px 12px}
+.tcard li{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--line)}
+.tcard li select{width:auto;min-height:36px;padding:4px 6px;font-size:14px}
+.tcard footer{padding:0 12px 12px;display:grid;gap:6px;justify-items:start}
+.qr{background:#fff;padding:6px;border-radius:6px;line-height:0}
+.qr svg{width:120px;height:120px}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:13px;color:var(--mut);font-weight:700}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.scroll{overflow-x:auto}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{border:2px solid var(--c);background:transparent;color:var(--ink);min-height:38px;padding:4px 10px;font-size:14px;border-radius:999px}
+.chip.on{background:var(--c);color:#fff}
+.dot{display:inline-block;width:12px;height:12px;border-radius:3px;background:var(--c);vertical-align:-1px;margin-right:6px}
+.log{list-style:none;margin:0;padding:0;max-height:420px;overflow:auto}
+.log li{display:grid;grid-template-columns:3.4em minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line);font-size:15px}
+.log time{color:var(--mut);font-size:13px;font-variant-numeric:tabular-nums}
+.pp{font-weight:900;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pp.neg{color:#c62828}
+.mis{border:2px solid var(--sig);border-radius:12px;padding:16px;margin-bottom:14px;background:var(--bg)}
+.mis.closed{border-color:var(--line);opacity:.75}
+.mis h3{font-family:"Dela Gothic One";font-weight:400;font-size:22px;margin:0 0 4px}
+.mhead{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 14px;align-items:baseline}
+.cd{font-family:"Dela Gothic One";font-size:24px;color:var(--sig);font-variant-numeric:tabular-nums;white-space:nowrap}
+.mis p{margin:4px 0 12px}
+.meter{height:12px;border-radius:6px;background:var(--line);overflow:hidden;margin:6px 0}
+.meter i{display:block;height:100%;background:var(--sig)}
+.presets{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+.rk{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px}
+.rk div{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--line)}
+.rk span{flex:1;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rk select{width:5.5em;flex:none;min-height:38px;padding:4px 6px}
+.stage{background:var(--tow);color:#fff;border-radius:14px;padding:clamp(18px,3vw,36px);min-height:420px}
+.stage .ctl{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px}
+.stage .ctl button.sub{color:#fff;border-color:#3a404c}
+.stage .ctl button.on{background:#fff;color:var(--tow)}
+.pod{display:grid;gap:10px}
+.pr{display:grid;grid-template-columns:3.2em minmax(0,1fr) auto;gap:14px;align-items:center;padding:12px 16px;border-radius:10px;background:#20252e;min-height:64px}
+.pr .r{font-family:"Dela Gothic One";font-size:30px;color:#8d94a1}
+.pr .n{font-family:"Dela Gothic One";font-size:clamp(20px,3vw,30px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pr .n small{display:block;font-family:"Zen Kaku Gothic New";font-size:14px;color:#b9bfca}
+.pr .p{font-family:"Dela Gothic One";font-size:clamp(24px,4vw,40px);white-space:nowrap}
+.pr.hid .n,.pr.hid .p{color:#4b5260}
+.pr.first{background:linear-gradient(100deg,#ffcf33,#ff8a1f);color:#1a0d05}
+.pr.first .r,.pr.first .n small{color:#5a3200}
+.pr.pop{animation:pop .5s cubic-bezier(.2,1.4,.4,1)}
+@keyframes pop{from{transform:scale(.92);opacity:.2}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){.pr.pop{animation:none}.bar{transition:none}}
+.sched{list-style:none;margin:0;padding:0}
+.sched li{display:grid;grid-template-columns:4.2em minmax(0,1fr);gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.sched time{font-family:"Dela Gothic One";font-size:20px;white-space:nowrap}
+.sched li.now{background:color-mix(in srgb,var(--sig) 16%,transparent);border-radius:8px;padding-left:8px}
+.sched li.past{color:var(--mut)}
+.map{height:clamp(300px,45vh,460px);border-radius:10px;border:1px solid var(--line);margin-bottom:20px;z-index:0}
+.stale{color:#c62828;font-weight:700}
+@media (max-width:900px){.grid2{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:600px){.row{grid-template-columns:1.6em minmax(0,6.5em) minmax(0,1fr) 3.4em;gap:8px}.sc{font-size:20px}.trk{height:26px}.pos{font-size:17px}table{font-size:14px}th,td{padding:7px 4px}.pr{grid-template-columns:2.2em minmax(0,1fr) auto;padding:10px 12px}.log li{grid-template-columns:3em minmax(0,1fr) auto auto}}
+.gate{max-width:440px;margin:40px auto}
+.busy{font-size:13px;color:#b9bfca}
